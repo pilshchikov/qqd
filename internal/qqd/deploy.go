@@ -7,6 +7,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/pilshchikov/qqd/internal/cloudssh"
 )
 
 // App wires command handlers to execution primitives.
@@ -23,6 +25,8 @@ type App struct {
 	NoLock          bool          // skip the deploy lock entirely (only for tests / read-only ops)
 	DryRun          bool          // --dry-run: print actions instead of executing (currently honored by migrate)
 	AssumeYes       bool          // --yes: skip confirmation prompts on destructive commands
+	// CloudAccess overrides how cloud targets obtain SSH access (tests).
+	CloudAccess func(context.Context, TargetConfig) (cloudssh.Access, error)
 
 	// lifecycleCache memoizes the per-target Lifecycle selection within a
 	// single qqd invocation so we don't re-probe systemctl on every command.

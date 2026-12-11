@@ -313,6 +313,7 @@ func buildConfigSchema() []ConfigSection {
 		{"project", "(top-level)", "Top-level keys at the root of the config file.", reflect.TypeOf(ProjectConfig{})},
 		{"service", "services.<name>", "One container definition. Repeated per service.", reflect.TypeOf(ServiceConfig{})},
 		{"target", "targets.<name>", "One deployment destination host. Repeated per target.", reflect.TypeOf(TargetConfig{})},
+		{"cloud", "targets.<name>.cloud", "Connect to the target through a cloud provider CLI with a short-lived SSH key.", reflect.TypeOf(CloudConfig{})},
 		{"build", "build (project) or targets.<name>.build", "Build strategy and resource hints.", reflect.TypeOf(BuildConfig{})},
 		{"health", "services.<name>.health", "Health check endpoint inside a service.", reflect.TypeOf(HealthConfig{})},
 		{"resources", "services.<name>.resources", "Container resource limits.", reflect.TypeOf(ResourceConfig{})},

@@ -223,19 +223,34 @@ func (a *App) syncUpload(ctx context.Context, cfg ProjectConfig, eff EffectiveTa
 			dest = shellQuote(p.remote + "/")
 			label = fmt.Sprintf("copying to %s", p.remote)
 		} else {
+			user, host := eff.Target.User, eff.Target.Host
 			sshCmd := "ssh -o StrictHostKeyChecking=yes"
 			if eff.Target.InsecureHostKey {
 				sshCmd = "ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
 			}
-			if eff.Target.SSHKey != "" {
+			if eff.Target.Cloud.Enabled() {
+				// The key may have expired since the executor connected.
+				acc, err := a.cloudAccess(ctx, eff.Target)
+				if err != nil {
+					return fmt.Errorf("rsync upload: %w", err)
+				}
+				user, host = acc.User, acc.Host
+				sshCmd = "ssh"
+				for _, opt := range acc.SSHOptions(eff.Target.InsecureHostKey) {
+					if strings.Contains(opt, " ") {
+						opt = `"` + opt + `"`
+					}
+					sshCmd += " " + opt
+				}
+			} else if eff.Target.SSHKey != "" {
 				sshCmd += fmt.Sprintf(" -i %s", eff.Target.SSHKey)
 			}
 			if eff.Target.SSHPort > 0 {
 				sshCmd += fmt.Sprintf(" -p %d", eff.Target.SSHPort)
 			}
 			rsyncArgs = append(rsyncArgs, fmt.Sprintf("-e '%s'", sshCmd))
-			dest = fmt.Sprintf("%s@%s:%s/", eff.Target.User, eff.Target.Host, p.remote)
-			label = fmt.Sprintf("uploading to %s:%s", eff.Target.Host, p.remote)
+			dest = fmt.Sprintf("%s@%s:%s/", user, host, p.remote)
+			label = fmt.Sprintf("uploading to %s:%s", host, p.remote)
 		}
 		rsyncArgs = append(rsyncArgs, shellQuote(localDir), dest)
 

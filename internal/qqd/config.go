@@ -222,6 +222,7 @@ func decodeProjectConfig(raw map[string]any, invocationWD string) (ProjectConfig
 			SSHKey:          getString(m, "ssh_key"),
 			SSHPort:         sshPort,
 			InsecureHostKey: insecureHostKey,
+			Cloud:           decodeCloud(m["cloud"]),
 			RepoDir:         getString(m, "repo_dir"),
 			Dirs:            asStringSlice(m["dirs"]),
 			Services:        asStringSlice(m["services"]),
@@ -234,8 +235,23 @@ func decodeProjectConfig(raw map[string]any, invocationWD string) (ProjectConfig
 			return ProjectConfig{}, fmt.Errorf("target %s: %w", name, err)
 		}
 		t.Expose = expose
-		if t.Host == "" {
+		if t.Cloud.Enabled() {
+			if t.Host == "local" {
+				return ProjectConfig{}, fmt.Errorf("target %s: cloud cannot be combined with host = \"local\"", name)
+			}
+			if t.SSHKey != "" {
+				return ProjectConfig{}, fmt.Errorf("target %s: set either ssh_key or cloud, not both", name)
+			}
+			if err := cloudSpec(t).Validate(); err != nil {
+				return ProjectConfig{}, fmt.Errorf("target %s: %w", name, err)
+			}
+		}
+		if t.Host == "" && !t.Cloud.Enabled() {
 			return ProjectConfig{}, fmt.Errorf("target %s: host is required", name)
+		}
+		if t.Host == "" {
+			// Shown in output. cloudSpec treats it as "look the address up".
+			t.Host = t.Cloud.Instance
 		}
 		if t.RepoDir == "" && (cfg.Sync != "" || cfg.needsSource()) {
 			return ProjectConfig{}, fmt.Errorf("target %s: repo_dir is required when sync or a service build is configured", name)
@@ -450,6 +466,24 @@ func decodeHooks(raw any) HooksConfig {
 		PostDeploy: getString(m, "post_deploy"),
 		PreBuild:   getString(m, "pre_build"),
 		PostBuild:  getString(m, "post_build"),
+	}
+}
+
+// decodeCloud converts a map into CloudConfig.
+func decodeCloud(raw any) CloudConfig {
+	m, ok := asMap(raw)
+	if !ok {
+		return CloudConfig{}
+	}
+	return CloudConfig{
+		Provider: strings.ToLower(strings.TrimSpace(getString(m, "provider"))),
+		Instance: getString(m, "instance"),
+		Zone:     getString(m, "zone"),
+		Project:  getString(m, "project"),
+		Region:   getString(m, "region"),
+		Profile:  getString(m, "profile"),
+		Address:  strings.ToLower(strings.TrimSpace(getString(m, "address"))),
+		KeyTTL:   getString(m, "key_ttl"),
 	}
 }
 

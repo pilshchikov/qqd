@@ -131,14 +131,31 @@ type ServiceOverride struct {
 	Env map[string]string `qqd:"key=env;required=no;type=map string→string;desc=Service env overrides applied only on this target."`
 }
 
+// CloudConfig reaches a target through a cloud provider CLI instead of a
+// stored SSH key.
+type CloudConfig struct {
+	Provider string `qqd:"key=provider;required=yes;desc=\"gcloud\" or \"aws\". qqd calls that CLI with your current login to accept a short-lived SSH key on the instance."`
+	Instance string `qqd:"key=instance;required=yes;desc=Instance name (gcloud) or instance ID (aws)."`
+	Zone     string `qqd:"key=zone;required=gcloud;desc=Zone of the instance."`
+	Project  string `qqd:"key=project;required=no;desc=gcloud project. Defaults to the CLI's active project."`
+	Region   string `qqd:"key=region;required=no;desc=aws region. Defaults to the CLI's configured region."`
+	Profile  string `qqd:"key=profile;required=no;desc=aws CLI profile."`
+	Address  string `qqd:"key=address;required=no;desc=IP to dial when the target has no host: \"internal\" or \"external\". Default is external when the instance has one."`
+	KeyTTL   string `qqd:"key=key_ttl;required=no;default=1h;desc=How long a registered key stays valid (gcloud). aws keys always last 60 seconds."`
+}
+
+// Enabled reports whether the target connects through a cloud CLI.
+func (c CloudConfig) Enabled() bool { return c.Provider != "" }
+
 // TargetConfig describes one deployment destination host.
 type TargetConfig struct {
 	Name            string                     // populated from the map key, not a user-set field
-	Host            string                     `qqd:"key=host;required=yes;desc=IP or hostname. Use \"local\" to skip SSH and run on the local machine."`
+	Host            string                     `qqd:"key=host;required=yes;desc=IP or hostname. Use \"local\" to skip SSH and run on the local machine. Optional when cloud is set."`
 	User            string                     `qqd:"key=user;required=yes*;desc=SSH user. *Not required when host=\"local\"."`
 	SSHKey          string                     `qqd:"key=ssh_key;required=no;desc=Private key path. ~ expands to your home dir."`
 	SSHPort         int                        `qqd:"key=ssh_port;required=no;default=22;desc=SSH port."`
 	InsecureHostKey bool                       `qqd:"key=insecure_host_key;required=no;default=false;desc=Skip ~/.ssh/known_hosts verification. Off by default; only enable when you trust the path some other way."`
+	Cloud           CloudConfig                `qqd:"key=cloud;required=no;type=object;desc=Connect through a cloud CLI with a short-lived key instead of ssh_key (see Cloud section)."`
 	RepoDir         string                     `qqd:"key=repo_dir;required=conditional;desc=Absolute path on the target for git clone / rsync. Required when sync is set or any service builds from source. Optional for pure image-pull deploys."`
 	Dirs            []string                   `qqd:"key=dirs;required=no;default=[];desc=Absolute directories to mkdir -p before deploy (e.g. for volume mounts)."`
 	Services        []string                   `qqd:"key=services;required=no;desc=Deploy only these services on this target. Empty = all."`

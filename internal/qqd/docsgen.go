@@ -574,11 +574,12 @@ Defined inside: targets { <name> { ... } }
 
 | Field | Type | Required | Default | Description |
 |-------|------|----------|---------|-------------|
-| host | string | yes | — | IP or hostname. "local" for local execution (no SSH) |
+| host | string | yes* | — | IP or hostname. "local" for local execution (no SSH). *Optional when cloud is set |
 | user | string | yes* | — | SSH user (*not required for local targets) |
 | ssh_key | string | no | — | Path to SSH private key. ~ expands to home dir |
 | ssh_port | integer | no | 22 | SSH port |
 | insecure_host_key | boolean | no | false | Skip SSH known_hosts verification |
+| cloud | object | no | — | Connect through a cloud CLI with a short-lived key instead of ssh_key (see Cloud Fields) |
 | repo_dir | string | conditional | — | Absolute path on target for repo clone/sync. Required whenever sync is set or any service builds from source. Optional for pure image-pull deploys. |
 | services | array of strings | no | all | Deploy only these services on this target |
 | dirs | array of strings | no | [] | Directories to create before deploy (mkdir -p) |
@@ -587,6 +588,31 @@ Defined inside: targets { <name> { ... } }
 | build | object | no | — | Per-target build config, merged with project-level |
 | expose | object | no | — | Reverse proxy config (see Expose) |
 | lifecycle | string | no | "auto" | "auto" probes systemctl and falls back to "direct"; "systemd" forces unit management; "direct" uses podman run --restart=... with qqd.* labels (no systemctl). See docs/lifecycle.md |
+
+## Cloud Fields
+
+Defined inside target: cloud { ... }
+
+qqd asks the provider CLI (your current gcloud or aws login) to accept a freshly
+generated SSH key on that one instance, then connects with its built-in SSH client.
+No key file is configured or shared. The key lives in your user cache directory and
+is reused until it nears expiry.
+
+| Field | Type | Required | Default | Description |
+|-------|------|----------|---------|-------------|
+| provider | string | yes | — | "gcloud" or "aws" |
+| instance | string | yes | — | Instance name (gcloud) or instance ID (aws) |
+| zone | string | gcloud | — | Zone of the instance |
+| project | string | no | CLI default | gcloud project |
+| region | string | no | CLI default | aws region |
+| profile | string | no | CLI default | aws CLI profile |
+| address | string | no | external if present | IP to dial when the target has no host: "internal" or "external" |
+| key_ttl | string | no | "1h" | How long a registered key stays valid (gcloud). aws keys always last 60 seconds |
+
+- gcloud: the key goes into the instance's own metadata with an expiry, or into your OS Login profile when the instance uses OS Login. With OS Login the profile's username replaces user.
+- aws: the key is pushed with EC2 Instance Connect, which the instance must support.
+- The host key is pinned per instance on first connect and checked afterwards, so ~/.ssh/known_hosts is not used. insecure_host_key still turns the check off.
+- ssh_key and cloud cannot be combined. Build hosts do not support cloud.
 
 ## Build Fields
 

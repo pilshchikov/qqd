@@ -298,9 +298,13 @@ func (DefaultExecFactory) Local() Executor {
 }
 
 // ForTarget returns local executor for host=local, otherwise dials SSH.
+// A target with a cloud block gets its key from the provider CLI first.
 func (DefaultExecFactory) ForTarget(t TargetConfig) (Executor, error) {
 	if t.Host == "local" {
 		return LocalExecutor{}, nil
+	}
+	if t.Cloud.Enabled() {
+		return newCloudSSHExecutor(t)
 	}
 	return newSSHExecutor(t.User, t.Host, t.SSHKey, t.SSHPort, t.InsecureHostKey)
 }

@@ -325,6 +325,7 @@ qqd validate -c app.yaml                   # check config for errors
 - Upload sync - `sync: "upload"` rsyncs local files instead of git clone
 - Approval flow - `--approve` to skip confirmation prompt (for CI/scripts)
 - Strict SSH - host key verification by default, `insecure_host_key: true` to opt out
+- Cloud logins - a `cloud` block connects through your `gcloud` or `aws` login with a short-lived key, no key file to share
 
 ## Requirements
 

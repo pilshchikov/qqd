@@ -8,6 +8,30 @@
 - **SSH client** - qqd uses `ssh` and `scp` to communicate with remote targets
 - **`~/.ssh/known_hosts`** - qqd's SSH executor performs strict host key verification by default (set `insecure_host_key: true` per target to opt out). See [SSH known_hosts](#ssh-known_hosts-strict-host-key-checking) below for the most common pitfalls.
 
+### Cloud VMs without a key file
+
+A target with a `cloud` block needs no `ssh_key`. qqd uses the `gcloud` or `aws` CLI you are already logged in to:
+
+```yaml
+targets:
+  prod:
+    user: deploy
+    cloud:
+      provider: gcloud        # or aws
+      instance: web-1         # aws: the instance ID
+      zone: europe-west1-b    # aws: region instead
+```
+
+On each run qqd checks its cached key for that instance. When the key is missing or close to expiry, qqd generates a new one, has the CLI accept it on that instance only, and connects. Registering takes a few seconds with aws and around ten with gcloud. Later runs reuse the key until it expires (one hour by default for gcloud, 60 seconds for aws).
+
+What you need:
+
+- **gcloud** - permission to set metadata on the instance, or OS Login access when the instance uses OS Login.
+- **aws** - permission for `ec2-instance-connect:SendSSHPublicKey`, and an image with EC2 Instance Connect installed.
+- A network path to the instance's SSH port. Set `host` or `cloud.address` to choose the IP.
+
+An instance that is stopped or suspended fails fast with its state in the error. See [Cloud Fields](configuration.md#cloud-fields) for every option.
+
 ### Target host (where services run)
 
 - **Podman 4.0+** (rootless) - container runtime with Quadlet support
