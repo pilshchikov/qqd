@@ -74,15 +74,7 @@ func (l directLifecycle) Install(ctx context.Context, exec Executor, spec Contai
 		parts = append(parts, fmt.Sprintf("-v %s", shellQuote(vol)))
 	}
 	if spec.Health.Path != "" && spec.Health.Port != 0 {
-		// Probe via curl OR wget. curl is missing from python:slim and a
-		// few other base images; wget is missing from minimal Debian. Try
-		// both so the auto-generated healthcheck works on the typical
-		// images people actually use.
-		probe := fmt.Sprintf(
-			"curl -sf http://localhost:%d%s || wget -q -O /dev/null http://localhost:%d%s || exit 1",
-			spec.Health.Port, spec.Health.Path,
-			spec.Health.Port, spec.Health.Path,
-		)
+		probe := healthProbe(spec.Health)
 		parts = append(parts,
 			fmt.Sprintf("--health-cmd %s", shellQuote(probe)),
 			"--health-interval=10s",

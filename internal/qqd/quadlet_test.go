@@ -108,7 +108,7 @@ func TestRenderContainerHealthCheck(t *testing.T) {
 	}
 	got := renderContainer("proj", "server", svc)
 	wantContains := []string{
-		"HealthCmd=curl -sf http://localhost:8080/api/health || exit 1",
+		"HealthCmd=curl -sf http://localhost:8080/api/health || wget -q -O /dev/null http://127.0.0.1:8080/api/health || exit 1",
 		"HealthInterval=10s",
 		"HealthTimeout=5s",
 		"HealthRetries=3",
@@ -149,7 +149,7 @@ func TestRenderReplicaContainer(t *testing.T) {
 		"ContainerName=proj-server-2",
 		"Image=ghcr.io/acme/server:1.0",
 		"After=proj-db.service",
-		"HealthCmd=curl -sf http://localhost:8080/api/health || exit 1",
+		"HealthCmd=curl -sf http://localhost:8080/api/health || wget -q -O /dev/null http://127.0.0.1:8080/api/health || exit 1",
 		"Environment=FOO=bar",
 		"Volume=/data:/app/data:z",
 	}

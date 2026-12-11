@@ -59,7 +59,7 @@ services {
 }
 ```
 
-Containers get a Podman health check (`curl -sf http://localhost:<port><path>`). During rolling restarts, qqd polls the health status and only proceeds to the next replica when the current one is healthy.
+Containers get a Podman health check (`curl -sf http://localhost:<port><path>`, with a `wget` fallback for images without curl). During rolling restarts, qqd polls the health status and only proceeds to the next replica when the current one is healthy.
 
 ## Startup Delay
 

@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -345,9 +344,6 @@ func detectActiveSlot(ctx context.Context, exec Executor, project, service, qdDi
 		if suffix == "" {
 			continue
 		}
-		if _, err := strconv.Atoi(suffix); err == nil {
-			continue
-		}
 		if !isValidSlotHash(suffix) {
 			continue
 		}
@@ -380,9 +376,6 @@ func detectActiveSlotFromListing(project, service, listing, unitExt string) stri
 		}
 		suffix := strings.TrimSuffix(strings.TrimPrefix(name, prefix), unitExt)
 		if suffix == "" {
-			continue
-		}
-		if _, err := strconv.Atoi(suffix); err == nil {
 			continue
 		}
 		if !isValidSlotHash(suffix) {

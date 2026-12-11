@@ -2116,6 +2116,20 @@ func TestDetectActiveSlotSkipsReplicas(t *testing.T) {
 	}
 }
 
+func TestDetectActiveSlotAllDigitHash(t *testing.T) {
+	exec := newMockExecutor("target")
+	exec.files["~/.config/containers/systemd/proj-server-04920536.container"] = "[Container]\n"
+	exec.files["~/.config/containers/systemd/proj-server-1.container"] = "[Container]\n"
+	slot := detectActiveSlot(context.Background(), exec, "proj", "server", "~/.config/containers/systemd", ".container", "")
+	if slot != "04920536" {
+		t.Fatalf("slot = %q, want 04920536", slot)
+	}
+	listing := "proj-server-1.container\nproj-server-04920536.container\n"
+	if got := detectActiveSlotFromListing("proj", "server", listing, ".container"); got != "04920536" {
+		t.Fatalf("slot from listing = %q, want 04920536", got)
+	}
+}
+
 func TestIsSlotFile(t *testing.T) {
 	bgSvcs := map[string]bool{"server": true}
 

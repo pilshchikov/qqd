@@ -181,12 +181,20 @@ func renderReplicaContainer(project, service string, replica int, cfg ServiceCon
 	return b.String()
 }
 
+// healthProbe falls back to wget because slim images often ship without curl.
+// The wget leg uses 127.0.0.1: busybox wget takes ::1 for localhost and does
+// not retry over IPv4.
+func healthProbe(h HealthConfig) string {
+	return fmt.Sprintf("curl -sf http://localhost:%d%s || wget -q -O /dev/null http://127.0.0.1:%d%s || exit 1",
+		h.Port, h.Path, h.Port, h.Path)
+}
+
 // writeHealthCheck appends health check directives if configured.
 func writeHealthCheck(b *strings.Builder, cfg ServiceConfig) {
 	if cfg.Health.Path == "" || cfg.Health.Port == 0 {
 		return
 	}
-	b.WriteString(fmt.Sprintf("HealthCmd=curl -sf http://localhost:%d%s || exit 1\n", cfg.Health.Port, cfg.Health.Path))
+	b.WriteString("HealthCmd=" + healthProbe(cfg.Health) + "\n")
 	b.WriteString("HealthInterval=10s\n")
 	b.WriteString("HealthTimeout=5s\n")
 	b.WriteString("HealthRetries=3\n")

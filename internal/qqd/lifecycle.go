@@ -67,7 +67,7 @@ func queryStatusEntries(ctx context.Context, exec Executor, entries []statusEntr
 	var cmdParts []string
 	for _, e := range entries {
 		cmdParts = append(cmdParts, fmt.Sprintf(
-			`printf '%%s|%%s\n' "$(%s is-active %s 2>/dev/null || echo inactive)" "$(%s inspect --format '%s {{.State.StartedAt}}' %s 2>/dev/null || echo -)"`,
+			`printf '%%s|%%s\n' "$(%s is-active %s 2>/dev/null | head -n 1)" "$(%s inspect --format '%s {{.State.StartedAt}}' %s 2>/dev/null || echo -)"`,
 			sctl, shellQuote(e.unit), crt, imageField, shellQuote(e.container),
 		))
 	}
@@ -84,6 +84,9 @@ func queryStatusEntries(ctx context.Context, exec Executor, entries []statusEntr
 		if i < len(lines) {
 			parts := strings.SplitN(lines[i], "|", 2)
 			states[i] = strings.TrimSpace(parts[0])
+			if states[i] == "" {
+				states[i] = "inactive"
+			}
 			if len(parts) > 1 {
 				inspects[i] = strings.TrimSpace(parts[1])
 			}

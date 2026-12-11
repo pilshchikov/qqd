@@ -35,7 +35,7 @@ func TestDirectLifecycleInstallEmitsPodmanRun(t *testing.T) {
 		"podman run -d --restart=always --name 'obs-api'",
 		"--network 'obs'",
 		"-e PORT='8080'",
-		"--health-cmd 'curl -sf http://localhost:8080/health || wget -q -O /dev/null http://localhost:8080/health || exit 1'",
+		"--health-cmd 'curl -sf http://localhost:8080/health || wget -q -O /dev/null http://127.0.0.1:8080/health || exit 1'",
 		"--label qqd.project='obs'",
 		"--label qqd.service='api'",
 		"--label qqd.deploy_id='rel-42'",
