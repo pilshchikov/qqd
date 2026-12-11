@@ -180,11 +180,18 @@ func (a *App) slotDeploy(ctx context.Context, cfg ProjectConfig, eff EffectiveTa
 	}
 	for _, unit := range oldUnitsToStop {
 		exec.Run(ctx, fmt.Sprintf(a.sctl()+" stop %s 2>/dev/null || true", shellQuote(unit)))
+		a.forgetUnit(ctx, exec, unit)
 	}
 	sp.stop()
 
 	fmt.Fprintf(a.Stdout, "  %s deployed via %s slot\n", bold(serviceName), bold(newSlot))
 	return nil
+}
+
+// forgetUnit clears the failed state a removed unit keeps when its container
+// exits non-zero on stop. Without it every retired slot stays listed as failed.
+func (a *App) forgetUnit(ctx context.Context, exec Executor, unit string) {
+	exec.Run(ctx, fmt.Sprintf(a.sctl()+" reset-failed %s 2>/dev/null || true", shellQuote(unit)))
 }
 
 // rewriteDependentUnitRefs repoints every quadlet that depends on serviceName
@@ -446,6 +453,7 @@ func (a *App) cleanStaleSlots(ctx context.Context, project, qdDir string, slotte
 		exec.Run(ctx, a.sctl()+" daemon-reload")
 		for _, unit := range staleUnits {
 			exec.Run(ctx, fmt.Sprintf(a.sctl()+" stop %s 2>/dev/null || true", shellQuote(unit)))
+			a.forgetUnit(ctx, exec, unit)
 		}
 	}
 
