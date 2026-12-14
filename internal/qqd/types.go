@@ -21,6 +21,7 @@ type ProjectConfig struct {
 	EnvFiles   []string                 `qqd:"key=env_file;required=no;type=string or array;desc=One or more .env files to load. Later files win."`
 	Build      BuildConfig              `qqd:"key=build;required=no;type=object;desc=Build strategy + resources (see Build section)."`
 	Hooks      HooksConfig              `qqd:"key=hooks;required=no;type=object;desc=Project-level hooks (pre_deploy, post_deploy, pre_build, post_build)."`
+	Secrets    SecretsConfig            `qqd:"key=secrets;required=no;type=object;desc=Cloud secret stores and the sources qqd secrets push reads (see Secrets section)."`
 	Services   map[string]ServiceConfig `qqd:"key=services;required=yes;type=object;desc=Map of service name → ServiceConfig (see Service section)."`
 	Targets    map[string]TargetConfig  `qqd:"key=targets;required=yes;type=object;desc=Map of target name → TargetConfig (see Target section)."`
 	// InvocationWD is the base directory used to resolve relative paths
@@ -123,7 +124,11 @@ type ServiceConfig struct {
 	Health       HealthConfig      `qqd:"key=health;required=no;type=object or string;desc=Health check. Either { path: \"/health\", port: 8080 } or shorthand \"/health\" (port inferred from a single HTTP expose route)."`
 	Resources    ResourceConfig    `qqd:"key=resources;required=no;type=object;desc=Resource limits: { cpus: \"2\", memory: \"1g\" }."`
 	Hooks        HooksConfig       `qqd:"key=hooks;required=no;type=object;desc=Per-service hooks: pre_build, post_build."`
+	Secrets      map[string]string `qqd:"key=secrets;required=no;default={};type=map string→string;desc=Env name → secret name. The host fetches each value from the target's secret_store into tmpfs; the container gets it read-only at /run/secrets/<ENV> and <ENV>_FILE points there."`
 	volumeNeedsU bool
+	// requiresUnits are extra systemd units the container unit needs started
+	// first (the project's secrets fetch).
+	requiresUnits []string
 }
 
 // ServiceOverride contains per-target overrides for one service.
@@ -170,7 +175,8 @@ type TargetConfig struct {
 	//             with qqd labels. No systemctl.
 	//             Required for targets without systemd: macOS host:"local",
 	//             minimal Linux containers, nested CI.
-	Lifecycle string `qqd:"key=lifecycle;required=no;default=auto;desc=\"auto\" probes systemctl and falls back to \"direct\"; \"systemd\" forces unit management; \"direct\" uses podman run --restart=… with qqd.* labels."`
+	SecretStore string `qqd:"key=secret_store;required=no;desc=\"aws\" or \"gcp\": the store this host reads service secrets from with its own instance identity. Required when a service on this target has secrets."`
+	Lifecycle   string `qqd:"key=lifecycle;required=no;default=auto;desc=\"auto\" probes systemctl and falls back to \"direct\"; \"systemd\" forces unit management; \"direct\" uses podman run --restart=… with qqd.* labels."`
 }
 
 // EffectiveTarget is a resolved target view after applying filters and overrides.
@@ -188,5 +194,7 @@ func (s ServiceConfig) Clone() ServiceConfig {
 	out.DependsOn = append([]string{}, s.DependsOn...)
 	out.Volumes = append([]string{}, s.Volumes...)
 	out.Env = maps.Clone(s.Env)
+	out.Secrets = maps.Clone(s.Secrets)
+	out.requiresUnits = append([]string{}, s.requiresUnits...)
 	return out
 }

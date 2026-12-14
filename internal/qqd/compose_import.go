@@ -757,6 +757,11 @@ func ensureVolumeFlags(vol string, addU bool) string {
 	if hostPath != "" && hostPath[0] != '/' && hostPath[0] != '$' && hostPath[0] != '~' && hostPath[0] != '.' {
 		return vol
 	}
+	if containerPath == secretsMountPath {
+		// The fetch helper rewrites these files as the host user; :U would
+		// chown them away from it.
+		addU = false
+	}
 	if len(parts) == 3 {
 		// Already has flags. Preserve them and add only the qqd-managed
 		// defaults that are missing.

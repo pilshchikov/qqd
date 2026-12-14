@@ -463,6 +463,8 @@ func Execute(args []string, stdout io.Writer) error {
 			return err
 		}
 		return app.Doctor(ctx, cfg, target)
+	case "secrets":
+		return runSecretsCommand(args[1:], stdout)
 	case "validate":
 		if wantsHelp(args[1:]) {
 			printCommandHelp(stdout, "validate")

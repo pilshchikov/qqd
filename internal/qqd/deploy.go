@@ -37,6 +37,10 @@ type App struct {
 	// direct backend to expand "~/..." paths in volume mounts. Keyed by
 	// target name.
 	homeDirCache map[string]string
+
+	// secrets holds, per target name, where prepareSecrets put the fetched
+	// secrets on the host and their revisions.
+	secrets map[string]secretsState
 }
 
 // NewApp constructs an App with default dependencies.
@@ -410,7 +414,10 @@ func targetOrder(cfg ProjectConfig, targetName string) []string {
 // using `podman run --restart=...` plus qqd.*
 // labels. Otherwise the existing systemd-backed path runs unchanged.
 func (a *App) installAndStart(ctx context.Context, cfg ProjectConfig, eff EffectiveTarget, targetExec Executor, firstInit bool, changedImages []string, fullDeploy bool) error {
-	eff.Services = a.annotateVolumeOwnership(ctx, targetExec, eff.Services)
+	if err := a.prepareSecrets(ctx, cfg, eff, targetExec); err != nil {
+		return err
+	}
+	eff.Services = a.withSecrets(eff.Target.Name, a.annotateVolumeOwnership(ctx, targetExec, eff.Services))
 
 	sel := a.lifecycleFor(ctx, eff.Target, targetExec)
 	if sel.Backend == "direct" {
@@ -422,7 +429,7 @@ func (a *App) installAndStart(ctx context.Context, cfg ProjectConfig, eff Effect
 	if err != nil {
 		return err
 	}
-	fullEff.Services = a.annotateVolumeOwnership(ctx, targetExec, fullEff.Services)
+	fullEff.Services = a.withSecrets(eff.Target.Name, a.annotateVolumeOwnership(ctx, targetExec, fullEff.Services))
 	allServices := fullEff.Services
 
 	// For partial deploys, filter expose config to only include services that

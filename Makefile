@@ -25,9 +25,15 @@ clean:
 	rm -f $(BIN)
 	rm -rf dist
 
+HELPER_DIR ?= $(HOME)/.local/share/qqd/bin
+
 install: build
-	@mkdir -p "$(INSTALL_DIR)" "$(MAN_DIR)"
+	@mkdir -p "$(INSTALL_DIR)" "$(MAN_DIR)" "$(HELPER_DIR)"
 	@install -m 0755 $(BIN) "$(INSTALL_DIR)/$(BIN)"
+	@for arch in amd64 arm64; do \
+	  GOOS=linux GOARCH=$$arch CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o "$(HELPER_DIR)/qqd_linux_$$arch" ./cmd/qqd || exit 1; \
+	done
+	@echo "Installed linux helpers for qqd secrets to $(HELPER_DIR)"
 	@install -m 0644 man/qqd.1 "$(MAN_DIR)/qqd.1"
 	@echo "Installed $(BIN) to $(INSTALL_DIR)/$(BIN)"
 	@echo "Installed man page to $(MAN_DIR)/qqd.1"

@@ -286,7 +286,7 @@ func executeKnownCommands() map[string]bool {
 		"stop": true, "start": true, "destroy": true, "clean": true,
 		"update": true, "doctor": true, "validate": true, "man": true,
 		"import": true, "migrate": true, "convert": true, "docs": true,
-		"manifest": true,
+		"manifest": true, "secrets": true,
 	}
 }
 

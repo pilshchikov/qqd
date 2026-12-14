@@ -290,6 +290,26 @@ func commandSpecs() []commandSpec {
 			},
 		},
 		{
+			Name:    "secrets",
+			Usage:   "qqd secrets <push|status> -c <config> [-c <overlay>...] [-t <target>] [--update] [--from-stdin] [names...]",
+			Summary: "put service secrets into the cloud secret store and check the hosts can read them",
+			Details: []string{
+				"push: create every secret the target's services need that is missing from its store",
+				"  (secrets.aws or secrets.gcp), reading each value from secrets.sources:",
+				"  op://vault/item/field runs `op read`, generate:<length> makes a random value.",
+				"  --update writes a new version of the named secrets, or of all of them.",
+				"  --from-stdin takes the value of one named secret from stdin.",
+				"  qqd writes through your aws or gcloud login. Values go through pipes, never argv or disk.",
+				"",
+				"status: for each secret, the store's current version and the version the host reads",
+				"  with its own identity. No value is shown or sent back.",
+				"",
+				"deploy fetches the secrets on the host into tmpfs ($XDG_RUNTIME_DIR/qqd/secrets/<project>)",
+				"through a <project>-secrets.service unit that runs again at boot. A service sees its",
+				"secrets read-only at /run/secrets/<ENV>, and <ENV>_FILE points there.",
+			},
+		},
+		{
 			Name:    "validate",
 			Usage:   "qqd validate -c <config> [-c <overlay>...]",
 			Summary: "check config for errors without deploying",
@@ -543,6 +563,7 @@ HOCON example:
 | proxy_image | string | no | — | Custom proxy container image (overrides provider default) |
 | env_file | string or array | no | — | Path(s) to .env file(s) to load |
 | hooks | object | no | — | Project-level deploy hooks |
+| secrets | object | no | — | Cloud secret stores and push sources (see Secrets) |
 | build | object | no | — | Build strategy configuration |
 | services | object | yes | — | Service definitions |
 | targets | object | yes | — | Deployment target definitions |
@@ -567,6 +588,7 @@ Defined inside: services { <name> { ... } }
 | env_file | string | no | — | Path to .env file for this service |
 | env | map string→string | no | {} | Environment variables |
 | hooks | object | no | — | Per-service hooks: pre_build, post_build (strings) |
+| secrets | map string→string | no | {} | Env name → secret name, mounted read-only at /run/secrets/<ENV> with <ENV>_FILE set (see Secrets) |
 
 ## Target Fields
 
@@ -588,6 +610,7 @@ Defined inside: targets { <name> { ... } }
 | build | object | no | — | Per-target build config, merged with project-level |
 | expose | object | no | — | Reverse proxy config (see Expose) |
 | lifecycle | string | no | "auto" | "auto" probes systemctl and falls back to "direct"; "systemd" forces unit management; "direct" uses podman run --restart=... with qqd.* labels (no systemctl). See docs/lifecycle.md |
+| secret_store | string | conditional | — | "aws" or "gcp": the store this host reads service secrets from with its own identity. Required when a service on the target has secrets |
 
 ## Cloud Fields
 
@@ -691,6 +714,48 @@ Service level: env_file = ".env.service"
 
 Precedence: explicit env {} > later env_file > earlier env_file
 Format: KEY=value, KEY="quoted", # comments, export KEY=value
+
+## Secrets
+
+Keeps service secrets out of config files, unit files, podman inspect and the host disk.
+Values live in AWS Secrets Manager or GCP Secret Manager. On deploy, the host reads them
+with its own identity (EC2 instance role, or the GCE VM's service account) into tmpfs.
+
+    secrets {
+      aws { region = "us-west-2", prefix = "myapp/" }
+      gcp { project = "my-project", prefix = "myapp-" }
+      sources {
+        api-token = "op://Vault/myapp api/credential"
+        pg-password   = "generate:32"
+      }
+    }
+    services {
+      db     { secrets { POSTGRES_PASSWORD = "pg-password" } }
+      server { secrets { API_TOKEN = "api-token", DB_PASSWORD = "pg-password" } }
+    }
+    targets {
+      main { host = "10.0.0.5", user = "deploy", secret_store = "aws" }
+    }
+
+| Field | Type | Required | Default | Description |
+|-------|------|----------|---------|-------------|
+| aws.region | string | yes (aws) | — | Secrets Manager region |
+| aws.prefix | string | no | "" | Prepended to every secret name |
+| aws.profile | string | no | CLI default | aws CLI profile for qqd secrets push/status on your machine |
+| aws.kms_key | string | no | aws/secretsmanager | KMS key for secrets qqd creates |
+| gcp.project | string | yes (gcp) | — | Project that holds the secrets |
+| gcp.prefix | string | no | "" | Prepended to every secret name |
+| sources | map string→string | no | {} | Where qqd secrets push reads each value: op://vault/item/field (1Password CLI) or generate:<length> |
+
+- qqd secrets push -c <config> creates missing secrets from sources through your aws or gcloud login. --update writes new versions. --from-stdin takes one value from stdin. Values go through pipes only.
+- A generated secret used by targets in both stores gets the same value in both.
+- Deploy uploads a Linux qqd binary to ~/.local/lib/qqd/qqd on the host, writes the secret IDs (never values) to ~/.config/qqd/secrets/<project>.json, and runs <project>-secrets.service. That oneshot unit fetches into $XDG_RUNTIME_DIR/qqd/secrets/<project>/<service>/ and runs again at every boot before the containers.
+- The container gets /run/secrets read-only, one file per env name, and <ENV>_FILE=/run/secrets/<ENV>. The app reads the file. The official postgres image already reads POSTGRES_PASSWORD_FILE.
+- QQD_SECRETS_REV changes when a secret gets a new version, so the next deploy restarts the services that use it.
+- qqd secrets status -c <config> compares the store's current version with what the host can read. It never shows a value.
+- The direct lifecycle fetches on deploy only. After a reboot, deploy again.
+- The host role needs secretsmanager:GetSecretValue on its secrets (plus kms:Decrypt for a customer key). The GCE service account needs roles/secretmanager.secretAccessor on its secrets and the cloud-platform scope.
+- A dev build looks for the Linux helper in ~/.local/share/qqd/bin (make install puts it there) or QQD_HELPER_BINARY. A release build downloads its own release binary and checks it against checksums.txt.
 
 ## Secrets Overlay
 

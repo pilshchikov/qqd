@@ -31,6 +31,14 @@ func ValidateConfig(cfg ProjectConfig) []string {
 		msgs = append(msgs, fmt.Sprintf("error: circular dependency: %s", cycle))
 	}
 
+	for _, name := range sortedKeys(cfg.Services) {
+		for _, key := range sortedKeys(cfg.Services[name].Env) {
+			if isSecretKey(key) && cfg.Services[name].Env[key] != "" {
+				msgs = append(msgs, fmt.Sprintf("warning: service %q env %s looks like a secret and ends up in plain text in the unit file and podman inspect; move it to secrets { %s = \"<name>\" }", name, key, key))
+			}
+		}
+	}
+
 	// Port range validation in expose entries.
 	for _, tName := range sortedKeys(cfg.Targets) {
 		t := cfg.Targets[tName]

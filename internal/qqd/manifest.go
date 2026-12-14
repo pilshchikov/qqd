@@ -280,6 +280,13 @@ func commandExtraFlags(name string) []Flag {
 		}
 	case "validate":
 		return []Flag{{Name: "-c", Type: "path", Repeatable: true, About: "Config file."}}
+	case "secrets":
+		return []Flag{
+			{Name: "-c", Type: "path", Repeatable: true, About: "Config file."},
+			{Name: "-t", Type: "string", About: "Only this target. Default is every target with a secret_store."},
+			{Name: "--update", Type: "bool", About: "push: write a new version even when the secret exists."},
+			{Name: "--from-stdin", Type: "bool", About: "push: read the value of the one named secret from stdin."},
+		}
 	case "docs":
 		return []Flag{
 			{Name: "--format", Type: "string", Default: "markdown", About: "Documentation format."},
@@ -320,6 +327,9 @@ func buildConfigSchema() []ConfigSection {
 		{"hooks", "hooks (project) or services.<name>.hooks", "Inline shell snippets that run at deployment / build boundaries.", reflect.TypeOf(HooksConfig{})},
 		{"tls", "targets.<name>.expose.<port>.tls", "TLS termination subobject under an HTTP expose entry.", reflect.TypeOf(TLSConfig{})},
 		{"service_override", "targets.<name>.overrides.<service>", "Per-target overrides for a single service.", reflect.TypeOf(ServiceOverride{})},
+		{"secrets", "secrets", "Cloud secret stores the hosts read service secrets from, and where qqd secrets push takes each value.", reflect.TypeOf(SecretsConfig{})},
+		{"secrets_aws", "secrets.aws", "AWS Secrets Manager. Hosts read with their EC2 instance role.", reflect.TypeOf(AWSSecretStore{})},
+		{"secrets_gcp", "secrets.gcp", "GCP Secret Manager. Hosts read with the VM's attached service account.", reflect.TypeOf(GCPSecretStore{})},
 	}
 	out := make([]ConfigSection, 0, len(registry)+1)
 	for _, e := range registry {

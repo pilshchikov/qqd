@@ -140,6 +140,11 @@ func decodeProjectConfig(raw map[string]any, invocationWD string) (ProjectConfig
 	cfg.EnvFiles = asStringSlice(raw["env_file"])
 	cfg.Build = decodeBuild(raw["build"])
 	cfg.Hooks = decodeHooks(raw["hooks"])
+	secrets, err := decodeSecrets(raw["secrets"])
+	if err != nil {
+		return ProjectConfig{}, fmt.Errorf("config: %w", err)
+	}
+	cfg.Secrets = secrets
 
 	servicesRaw, ok := asMap(raw["services"])
 	if !ok || len(servicesRaw) == 0 {
@@ -161,6 +166,7 @@ func decodeProjectConfig(raw map[string]any, invocationWD string) (ProjectConfig
 			Volumes:    asStringSlice(m["volumes"]),
 			Env:        asStringMap(m["env"]),
 			Resources:  decodeResources(m["resources"]),
+			Secrets:    asStringMap(m["secrets"]),
 		}
 		if replicas, ok := asInt(m["replicas"]); ok {
 			svc.Replicas = replicas
@@ -228,6 +234,7 @@ func decodeProjectConfig(raw map[string]any, invocationWD string) (ProjectConfig
 			Services:        asStringSlice(m["services"]),
 			Env:             asStringMap(m["env"]),
 			Build:           decodeBuild(m["build"]),
+			SecretStore:     strings.ToLower(strings.TrimSpace(getString(m, "secret_store"))),
 			Lifecycle:       lifecycle,
 		}
 		expose, err := decodeExpose(m["expose"], cfg.Services)
@@ -279,6 +286,10 @@ func decodeProjectConfig(raw map[string]any, invocationWD string) (ProjectConfig
 			}
 		}
 		cfg.Targets[name] = t
+	}
+
+	if err := validateSecretsConfig(cfg); err != nil {
+		return ProjectConfig{}, fmt.Errorf("config: %w", err)
 	}
 
 	if cfg.Build.SSHKey != "" {

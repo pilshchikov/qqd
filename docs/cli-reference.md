@@ -22,6 +22,7 @@ usage:
   qqd destroy -c <config> [-c <overlay>...] [-t <target>] [--force-unlock]
   qqd clean -c <config> [-c <overlay>...] [-t <target>]
   qqd doctor -c <config> [-c <overlay>...] [-t <target>]
+  qqd secrets <push|status> -c <config> [-c <overlay>...] [-t <target>] [--update] [--from-stdin] [names...]
   qqd validate -c <config> [-c <overlay>...]
   qqd convert -c <input> [-o <output>] [--format yaml|json|hocon]
   qqd migrate -c <config> --from <source> [--to podman] [--stack <name>] [--dry-run] [--yes]
@@ -47,6 +48,7 @@ usage:
 - `destroy`: stop/disable units and remove generated unit files
 - `clean`: remove project containers and unused images from targets
 - `doctor`: check target environment for common problems
+- `secrets`: put service secrets into the cloud secret store and check the hosts can read them
 - `validate`: check config for errors without deploying
 - `convert`: convert config between formats (yaml, json, hocon)
 - `migrate`: migrate a running Compose or Swarm stack to Podman-backed qqd
@@ -344,6 +346,28 @@ check target environment for common problems
 -   - unit directory exists
 -   - disk space
 -   - user lingering (Podman only)
+
+### secrets
+
+```text
+qqd secrets <push|status> -c <config> [-c <overlay>...] [-t <target>] [--update] [--from-stdin] [names...]
+```
+
+put service secrets into the cloud secret store and check the hosts can read them
+
+- push: create every secret the target's services need that is missing from its store
+-   (secrets.aws or secrets.gcp), reading each value from secrets.sources:
+-   op://vault/item/field runs `op read`, generate:<length> makes a random value.
+-   --update writes a new version of the named secrets, or of all of them.
+-   --from-stdin takes the value of one named secret from stdin.
+-   qqd writes through your aws or gcloud login. Values go through pipes, never argv or disk.
+- 
+- status: for each secret, the store's current version and the version the host reads
+-   with its own identity. No value is shown or sent back.
+- 
+- deploy fetches the secrets on the host into tmpfs ($XDG_RUNTIME_DIR/qqd/secrets/<project>)
+- through a <project>-secrets.service unit that runs again at boot. A service sees its
+- secrets read-only at /run/secrets/<ENV>, and <ENV>_FILE points there.
 
 ### validate
 

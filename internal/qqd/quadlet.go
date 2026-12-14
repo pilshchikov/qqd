@@ -70,15 +70,7 @@ Driver=bridge
 // renderContainer renders one service .container unit (non-replicated).
 func renderContainer(project, service string, cfg ServiceConfig) string {
 	var b strings.Builder
-	if len(cfg.DependsOn) > 0 {
-		b.WriteString("[Unit]\n")
-		after := make([]string, 0, len(cfg.DependsOn))
-		for _, dep := range cfg.DependsOn {
-			after = append(after, fmt.Sprintf("%s-%s.service", project, dep))
-		}
-		b.WriteString("After=" + strings.Join(after, " ") + "\n")
-		b.WriteString("Requires=" + strings.Join(after, " ") + "\n\n")
-	}
+	writeUnitDeps(&b, project, cfg)
 	b.WriteString("[Container]\n")
 	b.WriteString(fmt.Sprintf("ContainerName=%s-%s\n", project, service))
 	b.WriteString(fmt.Sprintf("Image=%s\n", cfg.Image))
@@ -109,15 +101,7 @@ func renderContainer(project, service string, cfg ServiceConfig) string {
 // {project}-{service} so that inter-service DNS still resolves to it.
 func renderContainerWithSlot(project, service, slot string, cfg ServiceConfig) string {
 	var b strings.Builder
-	if len(cfg.DependsOn) > 0 {
-		b.WriteString("[Unit]\n")
-		after := make([]string, 0, len(cfg.DependsOn))
-		for _, dep := range cfg.DependsOn {
-			after = append(after, fmt.Sprintf("%s-%s.service", project, dep))
-		}
-		b.WriteString("After=" + strings.Join(after, " ") + "\n")
-		b.WriteString("Requires=" + strings.Join(after, " ") + "\n\n")
-	}
+	writeUnitDeps(&b, project, cfg)
 	b.WriteString("[Container]\n")
 	b.WriteString(fmt.Sprintf("ContainerName=%s-%s-%s\n", project, service, slot))
 	b.WriteString(fmt.Sprintf("Image=%s\n", cfg.Image))
@@ -147,15 +131,7 @@ func renderContainerWithSlot(project, service, slot string, cfg ServiceConfig) s
 // Replica containers have no PublishPort (traffic goes through proxy).
 func renderReplicaContainer(project, service string, replica int, cfg ServiceConfig) string {
 	var b strings.Builder
-	if len(cfg.DependsOn) > 0 {
-		b.WriteString("[Unit]\n")
-		after := make([]string, 0, len(cfg.DependsOn))
-		for _, dep := range cfg.DependsOn {
-			after = append(after, fmt.Sprintf("%s-%s.service", project, dep))
-		}
-		b.WriteString("After=" + strings.Join(after, " ") + "\n")
-		b.WriteString("Requires=" + strings.Join(after, " ") + "\n\n")
-	}
+	writeUnitDeps(&b, project, cfg)
 	b.WriteString("[Container]\n")
 	b.WriteString(fmt.Sprintf("ContainerName=%s-%s-%d\n", project, service, replica))
 	b.WriteString(fmt.Sprintf("Image=%s\n", cfg.Image))
@@ -179,6 +155,20 @@ func renderReplicaContainer(project, service string, replica int, cfg ServiceCon
 	b.WriteString("\n[Install]\n")
 	b.WriteString("WantedBy=default.target\n")
 	return b.String()
+}
+
+func writeUnitDeps(b *strings.Builder, project string, cfg ServiceConfig) {
+	if len(cfg.DependsOn) == 0 && len(cfg.requiresUnits) == 0 {
+		return
+	}
+	after := make([]string, 0, len(cfg.DependsOn)+len(cfg.requiresUnits))
+	for _, dep := range cfg.DependsOn {
+		after = append(after, fmt.Sprintf("%s-%s.service", project, dep))
+	}
+	after = append(after, cfg.requiresUnits...)
+	b.WriteString("[Unit]\n")
+	b.WriteString("After=" + strings.Join(after, " ") + "\n")
+	b.WriteString("Requires=" + strings.Join(after, " ") + "\n\n")
 }
 
 // healthProbe falls back to wget because slim images often ship without curl.
