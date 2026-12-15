@@ -46,6 +46,63 @@ type secretsCLI struct {
 	run   cliRunner
 	stdin io.Reader
 	out   io.Writer
+	execs map[string]Executor
+}
+
+type inputRunner interface {
+	RunInput(ctx context.Context, cmd string, stdin []byte) (string, error)
+}
+
+const hostStorePrefix = "host@"
+
+// Each host store is its own store, so its key names the target.
+func storeKey(t TargetConfig) string {
+	if t.SecretStore == "host" {
+		return hostStorePrefix + t.Name
+	}
+	return t.SecretStore
+}
+
+func (c *secretsCLI) hostExec(cfg ProjectConfig, store string) (Executor, error) {
+	name := strings.TrimPrefix(store, hostStorePrefix)
+	if e, ok := c.execs[name]; ok {
+		return e, nil
+	}
+	t, ok := cfg.Targets[name]
+	if !ok {
+		return nil, fmt.Errorf("target %q not found", name)
+	}
+	e, err := c.app.ExecFactory.ForTarget(t)
+	if err != nil {
+		return nil, err
+	}
+	if c.execs == nil {
+		c.execs = map[string]Executor{}
+	}
+	c.execs[name] = e
+	return e, nil
+}
+
+func (c *secretsCLI) close() {
+	for _, e := range c.execs {
+		e.Close()
+	}
+}
+
+func (c *secretsCLI) hostRun(ctx context.Context, cfg ProjectConfig, store, script string, stdin []byte) (string, error) {
+	e, err := c.hostExec(cfg, store)
+	if err != nil {
+		return "", err
+	}
+	cmd := "sudo -n sh -c " + shellQuote(script)
+	if stdin == nil {
+		return e.Run(ctx, cmd)
+	}
+	r, ok := e.(inputRunner)
+	if !ok {
+		return "", fmt.Errorf("%s: this connection cannot pass a value on stdin", store)
+	}
+	return r.RunInput(ctx, cmd, stdin)
 }
 
 type secretsOpts struct {
@@ -97,6 +154,7 @@ func runSecretsCommand(args []string, stdout io.Writer) error {
 	app := NewApp()
 	app.Stdout = stdout
 	c := &secretsCLI{app: app, run: runLocalCLI, stdin: os.Stdin, out: stdout}
+	defer c.close()
 	switch args[0] {
 	case "push":
 		return c.push(ctx, cfg, opts)
@@ -166,7 +224,7 @@ func neededSecrets(cfg ProjectConfig, targets []TargetConfig) map[string]map[str
 				if need[secret] == nil {
 					need[secret] = map[string]bool{}
 				}
-				need[secret][t.SecretStore] = true
+				need[secret][storeKey(t)] = true
 			}
 		}
 	}
@@ -301,6 +359,15 @@ func (c *secretsCLI) awsArgs(cfg ProjectConfig, args ...string) []string {
 }
 
 func (c *secretsCLI) latest(ctx context.Context, cfg ProjectConfig, store, id string) (storeVersion, error) {
+	if strings.HasPrefix(store, hostStorePrefix) {
+		f := shellQuote(hostStoreDir(cfg.Name) + "/" + id)
+		out, err := c.hostRun(ctx, cfg, store, fmt.Sprintf("if [ -f %[1]s ]; then sha256sum %[1]s | cut -c1-16; fi", f), nil)
+		if err != nil {
+			return storeVersion{}, fmt.Errorf("%s: %w", store, err)
+		}
+		v := strings.TrimSpace(out)
+		return storeVersion{exists: v != "", version: v}, nil
+	}
 	if store == "aws" {
 		out, err := c.run(ctx, nil, "aws", c.awsArgs(cfg, "secretsmanager", "describe-secret", "--secret-id", id, "--output", "json")...)
 		if err != nil {
@@ -356,6 +423,12 @@ var gcpLabelBad = regexp.MustCompile(`[^a-z0-9_-]`)
 func (c *secretsCLI) write(ctx context.Context, cfg ProjectConfig, store, id string, create bool, value []byte) error {
 	var err error
 	switch {
+	case strings.HasPrefix(store, hostStorePrefix):
+		dir := hostStoreDir(cfg.Name)
+		f := shellQuote(dir + "/" + id)
+		script := fmt.Sprintf("umask 077 && mkdir -p %[1]s && chmod 700 %[2]s %[1]s && cat > %[3]s.tmp && mv -f %[3]s.tmp %[3]s",
+			shellQuote(dir), hostStoreRoot, f)
+		_, err = c.hostRun(ctx, cfg, store, script, value)
 	case store == "aws" && create:
 		args := []string{"secretsmanager", "create-secret", "--name", id, "--secret-string", "file:///dev/stdin",
 			"--tags", "Key=managed-by,Value=qqd", "Key=qqd-project,Value=" + cfg.Name, "--output", "json"}
@@ -379,6 +452,10 @@ func (c *secretsCLI) write(ctx context.Context, cfg ProjectConfig, store, id str
 }
 
 func (c *secretsCLI) read(ctx context.Context, cfg ProjectConfig, store, id string) ([]byte, error) {
+	if strings.HasPrefix(store, hostStorePrefix) {
+		out, err := c.hostRun(ctx, cfg, store, "cat "+shellQuote(hostStoreDir(cfg.Name)+"/"+id), nil)
+		return []byte(out), err
+	}
 	if store == "aws" {
 		out, err := c.run(ctx, nil, "aws", c.awsArgs(cfg, "secretsmanager", "get-secret-value", "--secret-id", id, "--query", "SecretString", "--output", "text")...)
 		if err != nil {
@@ -404,10 +481,10 @@ func (c *secretsCLI) status(ctx context.Context, cfg ProjectConfig, o secretsOpt
 			secrets := cfg.Services[svc].Secrets
 			for _, env := range sortedKeys(secrets) {
 				id := cfg.Secrets.secretID(t.SecretStore, secrets[env])
-				key := t.SecretStore + "\x00" + id
+				key := storeKey(t) + "\x00" + id
 				v, ok := latest[key]
 				if !ok {
-					if v, err = c.latest(ctx, cfg, t.SecretStore, id); err != nil {
+					if v, err = c.latest(ctx, cfg, storeKey(t), id); err != nil {
 						return err
 					}
 					latest[key] = v
@@ -450,7 +527,7 @@ func (c *secretsCLI) hostCheck(ctx context.Context, cfg ProjectConfig, t TargetC
 	defer exec.Close()
 	home := c.app.homeDirFor(ctx, t, exec)
 	helper, spec, sudo := home+"/"+secretsHelperRel, secretsSpecPath(home, cfg.Name), ""
-	if cfg.Secrets.BlockMetadata {
+	if fetchAsRoot(cfg, t.SecretStore) {
 		helper, spec, sudo = rootSecretsHelper, rootSecretsSpecPath(cfg.Name), "sudo -n "
 	}
 	out, err := exec.Run(ctx, fmt.Sprintf("%[3]stest -x %[1]s && %[3]stest -f %[2]s || exit 3; %[3]s%[1]s secrets fetch --spec %[2]s --check", shellQuote(helper), shellQuote(spec), sudo))

@@ -175,7 +175,7 @@ type TargetConfig struct {
 	//             with qqd labels. No systemctl.
 	//             Required for targets without systemd: macOS host:"local",
 	//             minimal Linux containers, nested CI.
-	SecretStore string `qqd:"key=secret_store;required=no;desc=\"aws\" or \"gcp\": the store this host reads service secrets from with its own instance identity. Required when a service on this target has secrets."`
+	SecretStore string `qqd:"key=secret_store;required=no;desc=\"aws\", \"gcp\" or \"host\": where this host reads service secrets. aws and gcp use the host's own cloud identity, host a root-only directory on the host. Required when a service on this target has secrets."`
 	Lifecycle   string `qqd:"key=lifecycle;required=no;default=auto;desc=\"auto\" probes systemctl and falls back to \"direct\"; \"systemd\" forces unit management; \"direct\" uses podman run --restart=… with qqd.* labels."`
 }
 

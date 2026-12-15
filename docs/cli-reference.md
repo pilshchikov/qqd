@@ -48,7 +48,7 @@ usage:
 - `destroy`: stop/disable units and remove generated unit files
 - `clean`: remove project containers and unused images from targets
 - `doctor`: check target environment for common problems
-- `secrets`: put service secrets into the cloud secret store and check the hosts can read them
+- `secrets`: put service secrets into their store and check the hosts can read them
 - `validate`: check config for errors without deploying
 - `convert`: convert config between formats (yaml, json, hocon)
 - `migrate`: migrate a running Compose or Swarm stack to Podman-backed qqd
@@ -353,14 +353,16 @@ check target environment for common problems
 qqd secrets <push|status> -c <config> [-c <overlay>...] [-t <target>] [--update] [--from-stdin] [names...]
 ```
 
-put service secrets into the cloud secret store and check the hosts can read them
+put service secrets into their store and check the hosts can read them
 
 - push: create every secret the target's services need that is missing from its store
--   (secrets.aws or secrets.gcp), reading each value from secrets.sources:
+-   (secrets.aws, secrets.gcp, or the host store /var/lib/qqd/store/<project> on the target),
+-   reading each value from secrets.sources:
 -   op://vault/item/field runs `op read`, generate:<length> makes a random value.
 -   --update writes a new version of the named secrets, or of all of them.
 -   --from-stdin takes the value of one named secret from stdin.
--   qqd writes through your aws or gcloud login. Values go through pipes, never argv or disk.
+-   qqd writes through your aws or gcloud login, or over SSH and sudo for the host store.
+-   Values go through pipes, never argv or disk.
 - 
 - status: for each secret, the store's current version and the version the host reads
 -   with its own identity. No value is shown or sent back.
@@ -368,8 +370,8 @@ put service secrets into the cloud secret store and check the hosts can read the
 - deploy fetches the secrets on the host into tmpfs ($XDG_RUNTIME_DIR/qqd/secrets/<project>)
 - through a <project>-secrets.service unit that runs again at boot. A service sees its
 - secrets read-only at /run/secrets/<ENV>, and <ENV>_FILE points there.
-- With secrets.block_metadata, root fetches them into /run/qqd/secrets/<project> through
-- qqd-secrets-<project>.service, and only root can reach the cloud metadata service.
+- With secrets.block_metadata or the host store, root fetches them into /run/qqd/secrets/<project> through
+- qqd-secrets-<project>.service. block_metadata also closes the cloud metadata service to non-root users.
 
 ### validate
 

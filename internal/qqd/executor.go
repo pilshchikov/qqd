@@ -32,7 +32,15 @@ type LocalExecutor struct{}
 
 // Run executes a shell command locally and returns stdout.
 func (LocalExecutor) Run(ctx context.Context, cmd string) (string, error) {
+	return LocalExecutor{}.RunInput(ctx, cmd, nil)
+}
+
+// RunInput is Run with stdin, for values that must stay out of argv.
+func (LocalExecutor) RunInput(ctx context.Context, cmd string, stdin []byte) (string, error) {
 	c := exec.CommandContext(ctx, "bash", "-lc", cmd)
+	if stdin != nil {
+		c.Stdin = bytes.NewReader(stdin)
+	}
 	var out bytes.Buffer
 	var stderr bytes.Buffer
 	c.Stdout = &out
@@ -162,11 +170,19 @@ func sshAuthMethods(keyPath string) ([]ssh.AuthMethod, error) {
 
 // Run executes a remote shell command and returns stdout.
 func (e *SSHExecutor) Run(ctx context.Context, cmd string) (string, error) {
+	return e.RunInput(ctx, cmd, nil)
+}
+
+// RunInput is Run with stdin, for values that must stay out of argv.
+func (e *SSHExecutor) RunInput(ctx context.Context, cmd string, stdin []byte) (string, error) {
 	session, err := e.client.NewSession()
 	if err != nil {
 		return "", fmt.Errorf("SSH session: %w", err)
 	}
 	defer session.Close()
+	if stdin != nil {
+		session.Stdin = bytes.NewReader(stdin)
+	}
 
 	var out, stderr bytes.Buffer
 	session.Stdout = &out

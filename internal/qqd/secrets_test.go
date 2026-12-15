@@ -74,8 +74,8 @@ func TestSecretsConfigDecode(t *testing.T) {
 
 func TestSecretsConfigErrors(t *testing.T) {
 	cases := map[string]struct{ from, to, want string }{
-		"target without store": {`secret_store = "gcp", services`, `services`, "needs secret_store"},
-		"unknown store":        {`secret_store = "aws"`, `secret_store = "vault"`, `secret_store must be "aws" or "gcp"`},
+		"target without store": {`secret_store = "gcp", services`, `services`, "needs a secret_store"},
+		"unknown store":        {`secret_store = "aws"`, `secret_store = "vault"`, `secret_store must be "aws", "gcp" or "host"`},
 		"env clash":            {`depends_on = ["db"]`, `depends_on = ["db"], env { DB_PASSWORD_FILE = "x" }`, "set in both env and secrets"},
 		"bad source":           {`generate:24`, `generate:4`, "generate:<length>"},
 		"bad secret name":      {`"api-token", DB`, `"api/token", DB`, "not a valid secret name"},
@@ -409,7 +409,10 @@ func TestBlockMetadataDecodeAndRender(t *testing.T) {
 	if !strings.Contains(block, "ExecStart=/usr/sbin/nft -f /etc/qqd/metadata-block.nft\n") || !strings.Contains(block, "Before=network-pre.target systemd-user-sessions.service\n") {
 		t.Errorf("metadata block unit wrong:\n%s", block)
 	}
-	for _, want := range []string{"ip daddr 169.254.169.254 meta skuid != 0 reject", "ip6 daddr fd00:ec2::254 meta skuid != 0 reject"} {
+	for _, want := range []string{
+		"ip daddr 169.254.169.254 tcp dport != 53 meta skuid != 0 reject",
+		"ip6 daddr { fd00:ec2::254, fd20:ce::254 } tcp dport != 53 meta skuid != 0 reject",
+	} {
 		if !strings.Contains(metadataBlockRules, want) {
 			t.Errorf("rules missing %q", want)
 		}
@@ -431,5 +434,168 @@ func TestSecretsFetchGIDIgnoredWhenNotRoot(t *testing.T) {
 	}
 	if st.Mode().Perm() != 0o700 {
 		t.Fatalf("project dir mode %v, want 0700 outside root mode", st.Mode().Perm())
+	}
+}
+
+const hostStoreTestConfig = `
+name = "demo"
+secrets {
+  sources { api-token = "op://Vault/demo api/credential" }
+}
+services {
+  server {
+    image = "docker.io/library/busybox:1"
+    secrets { API_TOKEN = "api-token" }
+  }
+}
+targets {
+  main { host = "10.0.0.1", user = "u", secret_store = "host" }
+}
+`
+
+func TestHostStoreConfig(t *testing.T) {
+	cfg, err := loadSecretsTestConfig(t, hostStoreTestConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !fetchAsRoot(cfg, "host") || fetchAsRoot(cfg, "aws") {
+		t.Fatal("the host store must fetch as root, aws without block_metadata must not")
+	}
+	spec := buildSecretSpec(cfg, "host", "/run/qqd/secrets/demo", cfg.Services)
+	if spec.StoreDir != "/var/lib/qqd/store/demo" || spec.Services["server"]["API_TOKEN"] != "api-token" {
+		t.Fatalf("spec = %+v", spec)
+	}
+}
+
+func TestSecretsFetchHost(t *testing.T) {
+	store := t.TempDir()
+	if err := os.WriteFile(filepath.Join(store, "api-token"), []byte("tok"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(t.TempDir(), "qqd", "secrets", "demo")
+	spec := secretSpec{Project: "demo", Store: "host", StoreDir: store, Dir: dir,
+		Services: map[string]map[string]string{"server": {"API_TOKEN": "api-token"}}}
+	path := writeSpec(t, spec)
+	var out bytes.Buffer
+	if err := runSecretsFetch(context.Background(), path, false, &out); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "server", "API_TOKEN")); err != nil || string(b) != "tok" {
+		t.Fatalf("fetched %q, %v", b, err)
+	}
+	out.Reset()
+	if err := runSecretsFetch(context.Background(), path, true, &out); err != nil {
+		t.Fatal(err)
+	}
+	if want := `"version":"` + hostSecretVersion([]byte("tok")) + `"`; !strings.Contains(out.String(), want) {
+		t.Fatalf("check output %s lacks %s", out.String(), want)
+	}
+
+	spec.Services["server"]["OTHER"] = "missing"
+	if err := runSecretsFetch(context.Background(), writeSpec(t, spec), false, &out); err == nil || !strings.Contains(err.Error(), "run qqd secrets push") {
+		t.Fatalf("missing secret err = %v", err)
+	}
+}
+
+type hostStoreExec struct {
+	mockExecutor
+	cmds   []string
+	stdins []string
+}
+
+func (e *hostStoreExec) Run(ctx context.Context, cmd string) (string, error) {
+	return e.RunInput(ctx, cmd, nil)
+}
+
+func (e *hostStoreExec) RunInput(_ context.Context, cmd string, stdin []byte) (string, error) {
+	e.cmds = append(e.cmds, cmd)
+	e.stdins = append(e.stdins, string(stdin))
+	return "", nil
+}
+
+func (e *hostStoreExec) Close() error { return nil }
+
+type hostStoreFactory struct{ exec *hostStoreExec }
+
+func (f hostStoreFactory) Local() Executor                            { return newMockExecutor("local") }
+func (f hostStoreFactory) ForTarget(_ TargetConfig) (Executor, error) { return f.exec, nil }
+func (f hostStoreFactory) ForBuildHost(_ BuildConfig) (Executor, error) {
+	return newMockExecutor("build"), nil
+}
+
+func TestSecretsPushHostStore(t *testing.T) {
+	cfg, err := loadSecretsTestConfig(t, hostStoreTestConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(_ context.Context, _ []byte, name string, args ...string) ([]byte, error) {
+		if name != "op" {
+			t.Fatalf("unexpected local CLI %s %v", name, args)
+		}
+		return []byte("token-from-op"), nil
+	}
+	ex := &hostStoreExec{mockExecutor: *newMockExecutor("main")}
+	app := NewApp()
+	app.ExecFactory = hostStoreFactory{exec: ex}
+	var out bytes.Buffer
+	c := &secretsCLI{app: app, run: run, out: &out}
+	if err := c.push(context.Background(), cfg, secretsOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(ex.cmds) != 2 {
+		t.Fatalf("want a version check and a write, got %q", ex.cmds)
+	}
+	write := ex.cmds[1]
+	if !strings.HasPrefix(write, "sudo -n sh -c ") || !strings.Contains(write, "/var/lib/qqd/store/demo/api-token") {
+		t.Fatalf("write command = %s", write)
+	}
+	if ex.stdins[1] != "token-from-op" || strings.Contains(write, "token-from-op") {
+		t.Fatalf("value must go on stdin only: cmd %s stdin %q", write, ex.stdins[1])
+	}
+	if !strings.Contains(out.String(), "host@main") || strings.Contains(out.String(), "token-from-op") {
+		t.Fatalf("push output = %s", out.String())
+	}
+}
+
+func TestPrepareSecretsHostStoreKeepsContainersRunning(t *testing.T) {
+	cfg, err := loadSecretsTestConfig(t, hostStoreTestConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	helper := filepath.Join(t.TempDir(), "qqd_linux_amd64")
+	if err := os.WriteFile(helper, []byte("helper"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("QQD_HELPER_BINARY", helper)
+	sum, err := fileSHA256(helper)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ex := newMockExecutor("main")
+	ex.stdoutFor = map[string]string{
+		"uname -m":              "x86_64",
+		"sha256sum":             sum,
+		"id -g":                 "1000",
+		`printf %s "$HOME"`:     "/home/u",
+		"cat '/run/qqd/secrets": `{"server":"abc"}`,
+	}
+	a := NewApp()
+	a.Stdout = io.Discard
+	if err := a.prepareSecrets(context.Background(), cfg, EffectiveTarget{Target: cfg.Targets["main"]}, ex); err != nil {
+		t.Fatal(err)
+	}
+	all := strings.Join(ex.commands, "\n")
+	for _, want := range []string{"/var/lib/qqd/store/demo", "restart qqd-secrets-demo.service", "start demo-secrets.service"} {
+		if !strings.Contains(all, want) {
+			t.Errorf("no command contains %q:\n%s", want, all)
+		}
+	}
+	for _, bad := range []string{"restart demo-secrets.service", "nft"} {
+		if strings.Contains(all, bad) {
+			t.Errorf("a command contains %q:\n%s", bad, all)
+		}
+	}
+	if st := a.secrets["main"]; !st.root || st.dir != "/run/qqd/secrets/demo" || st.revs["server"] != "abc" {
+		t.Errorf("secrets state = %+v", st)
 	}
 }

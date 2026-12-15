@@ -257,9 +257,33 @@ func newSecretGetter(ctx context.Context, client *http.Client, spec secretSpec) 
 		return func(ctx context.Context, id string) ([]byte, string, error) {
 			return gcpGetSecret(ctx, client, token, spec.GCPProject, id)
 		}, nil
+	case "host":
+		if !filepath.IsAbs(spec.StoreDir) {
+			return nil, errors.New("spec: host store needs an absolute store_dir")
+		}
+		return func(_ context.Context, id string) ([]byte, string, error) {
+			return hostGetSecret(spec.StoreDir, id)
+		}, nil
 	}
 	return nil, fmt.Errorf("spec: unknown store %q", spec.Store)
 }
+
+func hostGetSecret(dir, id string) ([]byte, string, error) {
+	if !secretNameRe.MatchString(id) {
+		return nil, "", errPermanent{fmt.Errorf("host: %q is not a valid secret name", id)}
+	}
+	b, err := os.ReadFile(filepath.Join(dir, id))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, "", errPermanent{fmt.Errorf("host: %s is not in %s, run qqd secrets push", id, dir)}
+	}
+	if err != nil {
+		return nil, "", errPermanent{fmt.Errorf("host: %w", err)}
+	}
+	return b, hostSecretVersion(b), nil
+}
+
+// Matches `sha256sum | cut -c1-16`, which push and status run on the host.
+func hostSecretVersion(b []byte) string { return sha256Hex(b)[:16] }
 
 type awsCreds struct {
 	AccessKeyID     string

@@ -46,16 +46,28 @@ func (s SecretsConfig) configured(store string) bool {
 		return s.AWS.Region != ""
 	case "gcp":
 		return s.GCP.Project != ""
+	case "host":
+		return true
 	}
 	return false
 }
 
 func (s SecretsConfig) secretID(store, name string) string {
-	if store == "gcp" {
+	switch store {
+	case "gcp":
 		return s.GCP.Prefix + name
+	case "aws":
+		return s.AWS.Prefix + name
 	}
-	return s.AWS.Prefix + name
+	return name
 }
+
+// The host store has no cloud identity to fetch with, so only root reads it.
+func fetchAsRoot(cfg ProjectConfig, store string) bool {
+	return cfg.Secrets.BlockMetadata || store == "host"
+}
+
+func hostStoreDir(project string) string { return hostStoreRoot + "/" + project }
 
 const (
 	secretsMountPath  = "/run/secrets"
@@ -69,6 +81,7 @@ const (
 	rootSecretsHelper  = "/usr/local/libexec/qqd/qqd"
 	rootSecretsSpecDir = "/etc/qqd/secrets"
 	rootSecretsDir     = "/run/qqd/secrets"
+	hostStoreRoot      = "/var/lib/qqd/store"
 	metadataBlockUnit  = "qqd-metadata-block.service"
 	metadataBlockFile  = "/etc/qqd/metadata-block.nft"
 	containerFileLabel = "system_u:object_r:container_file_t:s0"
@@ -169,9 +182,9 @@ func validateSecretsConfig(cfg ProjectConfig) error {
 	for _, tName := range sortedKeys(cfg.Targets) {
 		t := cfg.Targets[tName]
 		switch t.SecretStore {
-		case "", "aws", "gcp":
+		case "", "aws", "gcp", "host":
 		default:
-			return fmt.Errorf("target %s: secret_store must be \"aws\" or \"gcp\" (got %q)", tName, t.SecretStore)
+			return fmt.Errorf("target %s: secret_store must be \"aws\", \"gcp\" or \"host\" (got %q)", tName, t.SecretStore)
 		}
 		if t.SecretStore != "" && !cfg.Secrets.configured(t.SecretStore) {
 			return fmt.Errorf("target %s: secret_store = %q needs a secrets.%s block", tName, t.SecretStore, t.SecretStore)
@@ -182,14 +195,11 @@ func validateSecretsConfig(cfg ProjectConfig) error {
 				continue
 			}
 			if t.SecretStore == "" {
-				return fmt.Errorf("target %s: service %s has secrets, so the target needs secret_store = \"aws\" or \"gcp\"", tName, svcName)
+				return fmt.Errorf("target %s: service %s has secrets, so the target needs a secret_store", tName, svcName)
 			}
 			for _, secret := range svc.Secrets {
 				id := cfg.Secrets.secretID(t.SecretStore, secret)
-				re := awsSecretRe
-				if t.SecretStore == "gcp" {
-					re = gcpSecretRe
-				}
+				re := map[string]*regexp.Regexp{"aws": awsSecretRe, "gcp": gcpSecretRe, "host": secretNameRe}[t.SecretStore]
 				if !re.MatchString(id) {
 					return fmt.Errorf("target %s: secret ID %q is not valid in the %s store", tName, id, t.SecretStore)
 				}
@@ -219,6 +229,7 @@ type secretSpec struct {
 	Store      string                       `json:"store"`
 	Region     string                       `json:"region,omitempty"`
 	GCPProject string                       `json:"gcp_project,omitempty"`
+	StoreDir   string                       `json:"store_dir,omitempty"`
 	Dir        string                       `json:"dir"`
 	Services   map[string]map[string]string `json:"services"`
 	// Root fetch only: this group may traverse Dir and read .revisions.
@@ -227,10 +238,13 @@ type secretSpec struct {
 
 func buildSecretSpec(cfg ProjectConfig, store, dir string, services map[string]ServiceConfig) secretSpec {
 	spec := secretSpec{Project: cfg.Name, Store: store, Dir: dir, Services: map[string]map[string]string{}}
-	if store == "aws" {
+	switch store {
+	case "aws":
 		spec.Region = cfg.Secrets.AWS.Region
-	} else {
+	case "gcp":
 		spec.GCPProject = cfg.Secrets.GCP.Project
+	case "host":
+		spec.StoreDir = hostStoreDir(cfg.Name)
 	}
 	for name, svc := range services {
 		if len(svc.Secrets) == 0 {
@@ -278,7 +292,7 @@ func (a *App) prepareSecrets(ctx context.Context, cfg ProjectConfig, eff Effecti
 	fmt.Fprintf(a.Stdout, "%s fetching secrets on %s from %s\n", boldCyan("[deploy]"), dim(eff.Target.Host), store)
 
 	home := a.homeDirFor(ctx, eff.Target, exec)
-	st := secretsState{root: cfg.Secrets.BlockMetadata}
+	st := secretsState{root: fetchAsRoot(cfg, store)}
 	if st.root {
 		err = a.fetchSecretsAsRoot(ctx, cfg, eff, exec, home, &spec, &st)
 	} else {
@@ -349,10 +363,10 @@ func (a *App) fetchSecretsAsUser(ctx context.Context, cfg ProjectConfig, eff Eff
 		return fmt.Errorf("secrets: write spec: %w", err)
 	}
 
+	if out, err := exec.Run(ctx, fmt.Sprintf("%s secrets fetch --spec %s", shellQuote(helper), shellQuote(specPath))); err != nil {
+		return fmt.Errorf("secrets: fetch on %s failed: %w\n%s", eff.Target.Host, err, strings.TrimSpace(out))
+	}
 	if a.lifecycleFor(ctx, eff.Target, exec).Backend == "direct" {
-		if out, err := exec.Run(ctx, fmt.Sprintf("%s secrets fetch --spec %s", shellQuote(helper), shellQuote(specPath))); err != nil {
-			return fmt.Errorf("secrets: fetch on %s failed: %w\n%s", eff.Target.Host, err, strings.TrimSpace(out))
-		}
 		return nil
 	}
 	unit := secretsUnitName(cfg.Name)
@@ -360,7 +374,8 @@ func (a *App) fetchSecretsAsUser(ctx context.Context, cfg ProjectConfig, eff Eff
 	if err := writeUnitFile(ctx, exec, "", unitDir, unit, renderSecretsUnit(cfg.Name, helper, specPath)); err != nil {
 		return fmt.Errorf("secrets: write %s: %w", unit, err)
 	}
-	cmd := fmt.Sprintf("%[1]s daemon-reload && %[1]s enable %[2]s >/dev/null 2>&1 && %[1]s restart %[2]s", a.sctl(), unit)
+	// start, not restart: containers Require this unit, so a restart would restart them all.
+	cmd := fmt.Sprintf("%[1]s daemon-reload && %[1]s enable %[2]s >/dev/null 2>&1 && %[1]s start %[2]s", a.sctl(), unit)
 	if _, err := exec.Run(ctx, cmd); err != nil {
 		logs, _ := exec.Run(ctx, fmt.Sprintf("journalctl --user -u %s -n 20 --no-pager 2>&1 || true", unit))
 		return fmt.Errorf("secrets: %s failed on %s: %w\n%s", unit, eff.Target.Host, err, strings.TrimSpace(logs))
@@ -379,7 +394,7 @@ func rootSecretsSpecPath(project string) string {
 // root fetcher plus a per-UID metadata block keeps containers off the host identity.
 func (a *App) fetchSecretsAsRoot(ctx context.Context, cfg ProjectConfig, eff EffectiveTarget, exec Executor, home string, spec *secretSpec, st *secretsState) error {
 	if out, err := exec.Run(ctx, "sudo -n true"); err != nil {
-		return fmt.Errorf("secrets: block_metadata needs passwordless sudo on %s: %w %s", eff.Target.Host, err, strings.TrimSpace(out))
+		return fmt.Errorf("secrets: fetching as root needs passwordless sudo on %s: %w %s", eff.Target.Host, err, strings.TrimSpace(out))
 	}
 	gidOut, err := exec.Run(ctx, "id -g")
 	if err != nil {
@@ -409,8 +424,10 @@ func (a *App) fetchSecretsAsRoot(ctx context.Context, cfg ProjectConfig, eff Eff
 	if _, err := exec.Run(ctx, write); err != nil {
 		return fmt.Errorf("secrets: write spec: %w", err)
 	}
-	if err := a.installMetadataBlock(ctx, eff, exec); err != nil {
-		return err
+	if cfg.Secrets.BlockMetadata {
+		if err := a.installMetadataBlock(ctx, eff, exec); err != nil {
+			return err
+		}
 	}
 
 	if a.lifecycleFor(ctx, eff.Target, exec).Backend == "direct" {
@@ -432,7 +449,8 @@ func (a *App) fetchSecretsAsRoot(ctx context.Context, cfg ProjectConfig, eff Eff
 	if err := writeUnitFile(ctx, exec, "", home+"/.config/systemd/user", wait, renderSecretsWaitUnit(cfg.Name, spec.Dir)); err != nil {
 		return fmt.Errorf("secrets: write %s: %w", wait, err)
 	}
-	cmd = fmt.Sprintf("%[1]s daemon-reload && %[1]s enable %[2]s >/dev/null 2>&1 && %[1]s restart %[2]s", a.sctl(), wait)
+	// start, not restart: containers Require this unit, so a restart would restart them all.
+	cmd = fmt.Sprintf("%[1]s daemon-reload && %[1]s enable %[2]s >/dev/null 2>&1 && %[1]s start %[2]s", a.sctl(), wait)
 	if _, err := exec.Run(ctx, cmd); err != nil {
 		return fmt.Errorf("secrets: %s failed on %s: %w", wait, eff.Target.Host, err)
 	}
@@ -445,8 +463,9 @@ delete table inet qqd_metadata
 table inet qqd_metadata {
 	chain output {
 		type filter hook output priority filter; policy accept;
-		ip daddr 169.254.169.254 meta skuid != 0 reject
-		ip6 daddr fd00:ec2::254 meta skuid != 0 reject
+		# GCP serves DNS on the metadata address, so port 53 stays open.
+		ip daddr 169.254.169.254 tcp dport != 53 meta skuid != 0 reject
+		ip6 daddr { fd00:ec2::254, fd20:ce::254 } tcp dport != 53 meta skuid != 0 reject
 	}
 }
 `

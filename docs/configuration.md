@@ -106,7 +106,7 @@ Defined inside: targets { <name> { ... } }
 | build | object | no | — | Per-target build config, merged with project-level |
 | expose | object | no | — | Reverse proxy config (see Expose) |
 | lifecycle | string | no | "auto" | "auto" probes systemctl and falls back to "direct"; "systemd" forces unit management; "direct" uses podman run --restart=... with qqd.* labels (no systemctl). See docs/lifecycle.md |
-| secret_store | string | conditional | — | "aws" or "gcp": the store this host reads service secrets from with its own identity. Required when a service on the target has secrets |
+| secret_store | string | conditional | — | "aws", "gcp" or "host": where this host reads service secrets. aws and gcp use the host's own cloud identity, host uses a root-only directory on the host (see Secrets). Required when a service on the target has secrets |
 
 ## Cloud Fields
 
@@ -216,6 +216,7 @@ Format: KEY=value, KEY="quoted", # comments, export KEY=value
 Keeps service secrets out of config files, unit files, `podman inspect` and the host disk.
 Values live in AWS Secrets Manager or GCP Secret Manager. On deploy, the host reads them
 with its own identity (EC2 instance role, or the GCE VM's service account) into tmpfs.
+A host with no cloud identity can keep them in a root-only host store instead.
 
     secrets {
       aws { region = "us-west-2", prefix = "myapp/" }
@@ -245,13 +246,14 @@ with its own identity (EC2 instance role, or the GCE VM's service account) into 
 | block_metadata | bool | no | false | Fetch as root and close the cloud metadata service to every non-root user (see below) |
 
 - An `op://` reference allows only letters, digits, `-`, `_`, `.` and spaces in each part. For a vault, item or field whose name has anything else (`/`, `@`, `+`), use its ID: `op://<vault>/<item-id>/<field>`. `qqd secrets push` handles secrets in name order and stops at the first reference `op` cannot read. The secrets before it are already written.
-- `qqd secrets push -c <config>` creates missing secrets from `sources` through your aws or gcloud login. `--update` writes new versions. `--from-stdin` takes one value from stdin. Values go through pipes only.
+- `qqd secrets push -c <config>` creates missing secrets from `sources` through your aws or gcloud login, or over SSH for the host store. `--update` writes new versions. `--from-stdin` takes one value from stdin. Values go through pipes only.
 - A generated secret used by targets in both stores gets the same value in both.
 - Deploy uploads a Linux qqd binary to `~/.local/lib/qqd/qqd` on the host, writes the secret IDs (never values) to `~/.config/qqd/secrets/<project>.json`, and runs `<project>-secrets.service`. That oneshot unit fetches into `$XDG_RUNTIME_DIR/qqd/secrets/<project>/<service>/` and runs again at every boot before the containers.
 - The container gets `/run/secrets` read-only, one file per env name, and `<ENV>_FILE=/run/secrets/<ENV>`. The app reads the file. The official postgres image already reads `POSTGRES_PASSWORD_FILE`.
 - `QQD_SECRETS_REV` changes when a secret gets a new version, so the next deploy restarts the services that use it.
 - `qqd secrets status -c <config>` compares the store's current version with what the host can read. It never shows a value.
-- `block_metadata = true` closes the gap a rootless container leaves open: its traffic leaves the host as the deploy user, so by default it can reach the metadata service and take the host's cloud identity. With it, deploy (through passwordless `sudo`) installs the helper at `/usr/local/libexec/qqd/qqd`, writes the spec to `/etc/qqd/secrets/<project>.json`, runs the root unit `qqd-secrets-<project>.service` into `/run/qqd/secrets/<project>/` (the deploy user's group can traverse it, nobody else can), and loads `qqd-metadata-block.service`. That nftables rule rejects 169.254.169.254 and fd00:ec2::254 for every UID except root. Anything else on the host that needs the instance identity (certbot with a DNS plugin, the aws CLI) must then run as root. The user unit `<project>-secrets.service` only waits for the files, so containers still start after them at boot.
+- `block_metadata = true` closes the gap a rootless container leaves open: its traffic leaves the host as the deploy user, so by default it can reach the metadata service and take the host's cloud identity. With it, deploy (through passwordless `sudo`) installs the helper at `/usr/local/libexec/qqd/qqd`, writes the spec to `/etc/qqd/secrets/<project>.json`, runs the root unit `qqd-secrets-<project>.service` into `/run/qqd/secrets/<project>/` (the deploy user's group can traverse it, nobody else can), and loads `qqd-metadata-block.service`. That nftables rule rejects TCP to the metadata address (169.254.169.254, fd00:ec2::254 on AWS, fd20:ce::254 on GCP) for every UID except root. Port 53 stays open, because GCP serves DNS on that address. Anything else on the host that needs the instance identity (certbot with a DNS plugin, the aws CLI) must then run as root. The user unit `<project>-secrets.service` only waits for the files, so containers still start after them at boot.
+- `secret_store = "host"` is for a host with no cloud identity. `qqd secrets push` writes each value over SSH, on stdin through `sudo -n`, to `/var/lib/qqd/store/<project>/<name>` (directory 0700 and files 0600, owned by root). Deploy fetches from there as root, as with `block_metadata`, so values stay out of unit files and `podman inspect`. The host store needs no block under `secrets`, and secret names get no prefix. A secret's version is the first 16 hex digits of the SHA-256 of its value. The values sit on the host's disk, readable by root. If the host is lost, push them again from `sources`.
 - The direct lifecycle fetches on deploy only. After a reboot, deploy again.
 - The host role needs `secretsmanager:GetSecretValue` on its secrets (plus `kms:Decrypt` for a customer key). The GCE service account needs `roles/secretmanager.secretAccessor` on its secrets and the cloud-platform scope.
 - A dev build looks for the Linux helper in `~/.local/share/qqd/bin` (`make install` puts it there) or `QQD_HELPER_BINARY`. A release build downloads its own release binary and checks it against `checksums.txt`.

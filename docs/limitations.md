@@ -46,7 +46,7 @@
 
 ### Secrets
 
-- **Two stores.** `secret_store` is `aws` (Secrets Manager) or `gcp` (Secret Manager). There is no Azure Key Vault or HashiCorp Vault support. A host without a cloud identity can only take secrets from an overlay, which puts them in its unit files.
+- **Two cloud stores.** `secret_store` is `aws` (Secrets Manager), `gcp` (Secret Manager) or `host`. There is no Azure Key Vault or HashiCorp Vault support. A host without a cloud identity uses `host`: the values sit on that host's disk, readable by root, and rotating one means pushing it to every host that uses it.
 - **The deploy user can read the project's secrets.** Containers run as that user, so the files under `/run/qqd/secrets/<project>/` are readable by it. `block_metadata` protects the host's cloud identity from containers and other users. It does not hide secrets from the deploy user, who also has passwordless `sudo`.
 - **`block_metadata` is host-wide.** It closes the metadata service to every non-root user on the host, not only to this project's containers.
 - **Rotation needs a deploy.** A new version in the store reaches the containers on the next `qqd deploy`.
