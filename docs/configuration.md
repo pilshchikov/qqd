@@ -244,6 +244,7 @@ with its own identity (EC2 instance role, or the GCE VM's service account) into 
 | sources | map string→string | no | {} | Where `qqd secrets push` reads each value: `op://vault/item/field` (1Password CLI) or `generate:<length>` |
 | block_metadata | bool | no | false | Fetch as root and close the cloud metadata service to every non-root user (see below) |
 
+- An `op://` reference allows only letters, digits, `-`, `_`, `.` and spaces in each part. For a vault, item or field whose name has anything else (`/`, `@`, `+`), use its ID: `op://<vault>/<item-id>/<field>`. `qqd secrets push` handles secrets in name order and stops at the first reference `op` cannot read. The secrets before it are already written.
 - `qqd secrets push -c <config>` creates missing secrets from `sources` through your aws or gcloud login. `--update` writes new versions. `--from-stdin` takes one value from stdin. Values go through pipes only.
 - A generated secret used by targets in both stores gets the same value in both.
 - Deploy uploads a Linux qqd binary to `~/.local/lib/qqd/qqd` on the host, writes the secret IDs (never values) to `~/.config/qqd/secrets/<project>.json`, and runs `<project>-secrets.service`. That oneshot unit fetches into `$XDG_RUNTIME_DIR/qqd/secrets/<project>/<service>/` and runs again at every boot before the containers.

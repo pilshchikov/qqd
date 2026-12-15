@@ -16,6 +16,7 @@ A "guarantee" here means: there is code that enforces this, and the test suite c
 - **A partial deploy only touches the services it names.** `qqd deploy <service>` - and the auto-rollback after it fails - never removes or stops units of services that were not named.
 - **Remote writes cannot be broken out of.** File content is written with a heredoc whose delimiter is derived from the content, so a value that happens to contain the delimiter cannot truncate the file or run as a shell command on the target.
 - **Plan and `--dry-run` redact secrets.** Values for keys matching common secret patterns (`*_TOKEN`, `*_SECRET`, `*_PASSWORD`, `*_KEY`, etc.) are masked. See `internal/qqd/redact.go` for the full pattern list.
+- **Redaction covers output, not the host.** An env value from an overlay is written into the generated unit file and is visible in `podman inspect`. `qqd validate` warns about env keys that look like secrets. Values in the `secrets` block reach the host only as files in tmpfs, never in unit files.
 
 ## Best-effort behavior
 

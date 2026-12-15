@@ -214,6 +214,8 @@ targets:
       PG_PASSWORD: my-secret-password
 ```
 
+An overlay value ends up in the generated unit file and in `podman inspect`. To keep values off the host's disk, store them in AWS Secrets Manager or GCP Secret Manager and use the `secrets` block instead (see [Secrets](docs/configuration.md#secrets)).
+
 **3. Deploy:**
 
 ```bash
@@ -303,6 +305,7 @@ qqd validate -c app.yaml                   # check config for errors
 **Config & secrets:**
 - Multi-format config (YAML, JSON, HOCON) - auto-detected, mixable across overlays
 - Secrets overlay - `-c secrets.yaml` deep-merges on top of the base config
+- Cloud secrets - `secrets` block: values stay in AWS Secrets Manager or GCP Secret Manager, the host fetches them with its own identity into tmpfs and the container reads them as files (`<ENV>_FILE`). `block_metadata` keeps containers away from the host's cloud identity
 - Env files - `env_file: ".env"` or `env_file: [".env", ".env.prod"]` with last-wins precedence
 - File references - `KEY: "file::secrets/key.json"` reads local files at deploy time
 - Secret redaction - plan output masks `*_TOKEN`, `*_SECRET`, `*_PASSWORD`, `*_KEY` values

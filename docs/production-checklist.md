@@ -26,6 +26,13 @@ Run these from the machine that will deploy. Each is read-only.
 - [ ] SSH to the target manually and run `systemctl --user is-active default.target`. Make sure the user systemd session is healthy.
 - [ ] Check that user lingering is enabled so services survive your SSH logout: `loginctl show-user $USER | grep Linger`. Enable with `sudo loginctl enable-linger $USER`.
 
+## Secrets
+
+- [ ] Every credential is in the `secrets` block or, if the host has no cloud identity, in a gitignored overlay. `qqd validate` lists env keys that look like secrets.
+- [ ] `qqd secrets status -c app.yaml -t prod` shows each secret in the store, and after a deploy the host holds its current version.
+- [ ] With `block_metadata = true`, the deploy user has passwordless `sudo`, and anything else on the host that needs the instance identity (certbot with a DNS plugin, aws CLI cron jobs, backup scripts) runs as root.
+- [ ] After the first deploy with `block_metadata`, a request from inside a container to `http://169.254.169.254/` is refused, and the same request as root on the host still works.
+
 ## Plan the deploy
 
 - [ ] `qqd plan -c app.yaml -c secrets.yaml -t prod` — review every line. Pay attention to:
