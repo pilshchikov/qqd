@@ -307,6 +307,8 @@ func commandSpecs() []commandSpec {
 				"deploy fetches the secrets on the host into tmpfs ($XDG_RUNTIME_DIR/qqd/secrets/<project>)",
 				"through a <project>-secrets.service unit that runs again at boot. A service sees its",
 				"secrets read-only at /run/secrets/<ENV>, and <ENV>_FILE points there.",
+				"With secrets.block_metadata, root fetches them into /run/qqd/secrets/<project> through",
+				"qqd-secrets-<project>.service, and only root can reach the cloud metadata service.",
 			},
 		},
 		{
