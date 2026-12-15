@@ -672,7 +672,7 @@ func (a *App) installAndStart(ctx context.Context, cfg ProjectConfig, eff Effect
 		}
 		svc := standardServices[svcName]
 		for _, unit := range serviceUnits(cfg.Name, svcName, svc) {
-			if _, err := targetExec.Run(ctx, fmt.Sprintf(a.sctl()+" is-active %s", shellQuote(unit))); err != nil {
+			if _, err := targetExec.Run(ctx, a.waitActiveCmd(unit)); err != nil {
 				sp.stop()
 				a.diagnoseFailedUnits(ctx, cfg, eff, targetExec)
 				return fmt.Errorf("unit %s is not active", unit)
@@ -693,7 +693,7 @@ func (a *App) installAndStart(ctx context.Context, cfg ProjectConfig, eff Effect
 			continue
 		}
 		slotUnit := fmt.Sprintf("%s-%s-%s.service", cfg.Name, svcName, slot)
-		if _, err := targetExec.Run(ctx, fmt.Sprintf(a.sctl()+" is-active %s", shellQuote(slotUnit))); err != nil {
+		if _, err := targetExec.Run(ctx, a.waitActiveCmd(slotUnit)); err != nil {
 			sp.stop()
 			a.diagnoseFailedUnits(ctx, cfg, eff, targetExec)
 			return fmt.Errorf("unit %s is not active", slotUnit)
@@ -702,6 +702,15 @@ func (a *App) installAndStart(ctx context.Context, cfg ProjectConfig, eff Effect
 	sp.stop()
 	return nil
 }
+
+// Restarting a changed dependency (a db) restarts the units that Require it,
+// so a unit may still be starting when the deploy checks it.
+func (a *App) waitActiveCmd(unit string) string {
+	return fmt.Sprintf(`for i in $(seq %[3]d); do s=$(%[1]s is-active %[2]s 2>/dev/null); case "$s" in active) exit 0;; failed) exit 1;; esac; sleep 1; done; exit 1`,
+		a.sctl(), shellQuote(unit), unitSettleSeconds)
+}
+
+const unitSettleSeconds = 120
 
 func (a *App) annotateVolumeOwnership(ctx context.Context, exec Executor, services map[string]ServiceConfig) map[string]ServiceConfig {
 	annotated := make(map[string]ServiceConfig, len(services))
