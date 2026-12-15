@@ -368,3 +368,68 @@ func TestSecretsPushCopiesGeneratedValueAcrossStores(t *testing.T) {
 type errString string
 
 func (e errString) Error() string { return string(e) }
+
+func TestBlockMetadataDecodeAndRender(t *testing.T) {
+	text := strings.Replace(secretsTestConfig, "secrets {\n  aws", "secrets {\n  block_metadata = true\n  aws", 1)
+	cfg, err := loadSecretsTestConfig(t, text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Secrets.BlockMetadata {
+		t.Fatal("block_metadata not decoded")
+	}
+	if _, err := loadSecretsTestConfig(t, strings.Replace(text, "block_metadata = true", `block_metadata = "maybe"`, 1)); err == nil {
+		t.Fatal("non-bool block_metadata accepted")
+	}
+
+	a := &App{secrets: map[string]secretsState{"main": {
+		dir: "/run/qqd/secrets/demo", unit: "demo-secrets.service", root: true,
+		revs: map[string]string{"server": "abc123"},
+	}}}
+	unit := renderContainer("demo", "server", a.withSecrets("main", cfg.Services)["server"])
+	if !strings.Contains(unit, "Volume=/run/qqd/secrets/demo/server:/run/secrets:ro\n") {
+		t.Errorf("root mode mount should not relabel:\n%s", unit)
+	}
+
+	rootUnit := renderRootSecretsUnit("demo", rootSecretsSpecPath("demo"))
+	for _, want := range []string{
+		"ExecStart=/usr/local/libexec/qqd/qqd secrets fetch --spec /etc/qqd/secrets/demo.json\n",
+		"After=network-online.target qqd-metadata-block.service\n",
+		"WantedBy=multi-user.target\n",
+	} {
+		if !strings.Contains(rootUnit, want) {
+			t.Errorf("root unit missing %q:\n%s", want, rootUnit)
+		}
+	}
+	wait := renderSecretsWaitUnit("demo", "/run/qqd/secrets/demo")
+	if !strings.Contains(wait, "[ ! -r /run/qqd/secrets/demo/.revisions ]") || !strings.Contains(wait, "$$((i+1))") {
+		t.Errorf("wait unit wrong:\n%s", wait)
+	}
+	block := renderMetadataBlockUnit("/usr/sbin/nft")
+	if !strings.Contains(block, "ExecStart=/usr/sbin/nft -f /etc/qqd/metadata-block.nft\n") || !strings.Contains(block, "Before=network-pre.target systemd-user-sessions.service\n") {
+		t.Errorf("metadata block unit wrong:\n%s", block)
+	}
+	for _, want := range []string{"ip daddr 169.254.169.254 meta skuid != 0 reject", "ip6 daddr fd00:ec2::254 meta skuid != 0 reject"} {
+		if !strings.Contains(metadataBlockRules, want) {
+			t.Errorf("rules missing %q", want)
+		}
+	}
+}
+
+func TestSecretsFetchGIDIgnoredWhenNotRoot(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("runs as root")
+	}
+	dir := filepath.Join(t.TempDir(), "qqd", "secrets", "demo")
+	spec := secretSpec{Project: "demo", Store: "aws", Dir: dir, GID: 4242, Services: map[string]map[string]string{"server": {"API_TOKEN": "demo/api-token"}}}
+	if err := writeFetchedSecrets(spec, []fetchedSecret{{Service: "server", Env: "API_TOKEN", ID: "demo/api-token", Version: "v1", value: []byte("x")}}); err != nil {
+		t.Fatal(err)
+	}
+	st, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Mode().Perm() != 0o700 {
+		t.Fatalf("project dir mode %v, want 0700 outside root mode", st.Mode().Perm())
+	}
+}

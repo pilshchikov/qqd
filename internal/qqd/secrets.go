@@ -22,9 +22,10 @@ import (
 // SecretsConfig names the cloud secret stores a project reads from and where
 // `qqd secrets push` takes each value.
 type SecretsConfig struct {
-	AWS     AWSSecretStore    `qqd:"key=aws;required=no;type=object;desc=AWS Secrets Manager store (see Secrets AWS section)."`
-	GCP     GCPSecretStore    `qqd:"key=gcp;required=no;type=object;desc=GCP Secret Manager store (see Secrets GCP section)."`
-	Sources map[string]string `qqd:"key=sources;required=no;type=map string→string;desc=Secret name → where qqd secrets push reads it: op://vault/item/field (1Password CLI) or generate:<length>."`
+	AWS           AWSSecretStore    `qqd:"key=aws;required=no;type=object;desc=AWS Secrets Manager store (see Secrets AWS section)."`
+	GCP           GCPSecretStore    `qqd:"key=gcp;required=no;type=object;desc=GCP Secret Manager store (see Secrets GCP section)."`
+	Sources       map[string]string `qqd:"key=sources;required=no;type=map string→string;desc=Secret name → where qqd secrets push reads it: op://vault/item/field (1Password CLI) or generate:<length>."`
+	BlockMetadata bool              `qqd:"key=block_metadata;required=no;type=bool;desc=Fetch as root through a system unit and block the cloud metadata service for every non-root user on the host, so containers cannot borrow the host identity. Needs passwordless sudo."`
 }
 
 type AWSSecretStore struct {
@@ -64,6 +65,13 @@ const (
 	secretsMinGenLen  = 16
 	secretsMaxGenLen  = 4096
 	secretsReleaseURL = "https://github.com/pilshchikov/qqd/releases/download"
+
+	rootSecretsHelper  = "/usr/local/libexec/qqd/qqd"
+	rootSecretsSpecDir = "/etc/qqd/secrets"
+	rootSecretsDir     = "/run/qqd/secrets"
+	metadataBlockUnit  = "qqd-metadata-block.service"
+	metadataBlockFile  = "/etc/qqd/metadata-block.nft"
+	containerFileLabel = "system_u:object_r:container_file_t:s0"
 )
 
 var (
@@ -100,6 +108,13 @@ func decodeSecrets(raw any) (SecretsConfig, error) {
 		}
 	}
 	s.Sources = asStringMap(m["sources"])
+	if v, ok := m["block_metadata"]; ok {
+		b, ok := asBool(v)
+		if !ok {
+			return s, errors.New("secrets.block_metadata must be true or false")
+		}
+		s.BlockMetadata = b
+	}
 	for name, src := range s.Sources {
 		if !secretNameRe.MatchString(name) {
 			return s, fmt.Errorf("secrets.sources: %q is not a valid secret name (letters, digits, _ and -)", name)
@@ -206,6 +221,8 @@ type secretSpec struct {
 	GCPProject string                       `json:"gcp_project,omitempty"`
 	Dir        string                       `json:"dir"`
 	Services   map[string]map[string]string `json:"services"`
+	// Root fetch only: this group may traverse Dir and read .revisions.
+	GID int `json:"gid,omitempty"`
 }
 
 func buildSecretSpec(cfg ProjectConfig, store, dir string, services map[string]ServiceConfig) secretSpec {
@@ -231,6 +248,7 @@ func buildSecretSpec(cfg ProjectConfig, store, dir string, services map[string]S
 type secretsState struct {
 	dir  string
 	unit string
+	root bool
 	revs map[string]string
 }
 
@@ -259,51 +277,17 @@ func (a *App) prepareSecrets(ctx context.Context, cfg ProjectConfig, eff Effecti
 	}
 	fmt.Fprintf(a.Stdout, "%s fetching secrets on %s from %s\n", boldCyan("[deploy]"), dim(eff.Target.Host), store)
 
-	rtDir, err := exec.Run(ctx, `printf %s "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"`)
-	if err != nil {
-		return fmt.Errorf("secrets: find runtime dir: %w", err)
-	}
-	rtDir = strings.TrimSpace(rtDir)
-	if !strings.HasPrefix(rtDir, "/") {
-		return fmt.Errorf("secrets: runtime dir %q is not absolute", rtDir)
-	}
-	spec.Dir = rtDir + "/qqd/secrets/" + cfg.Name
-
 	home := a.homeDirFor(ctx, eff.Target, exec)
-	helper, err := a.ensureSecretsHelper(ctx, exec, home)
-	if err != nil {
-		return err
-	}
-	specJSON, err := json.MarshalIndent(spec, "", "  ")
-	if err != nil {
-		return err
-	}
-	specPath := secretsSpecPath(home, cfg.Name)
-	write := fmt.Sprintf("mkdir -p %s && chmod 700 %s && umask 077 && cat > %s <<'QD_EOF'\n%s\nQD_EOF",
-		shellQuote(filepath.Dir(specPath)), shellQuote(filepath.Dir(specPath)), shellQuote(specPath), specJSON)
-	if _, err := exec.Run(ctx, write); err != nil {
-		return fmt.Errorf("secrets: write spec: %w", err)
-	}
-
-	st := secretsState{dir: spec.Dir}
-	sel := a.lifecycleFor(ctx, eff.Target, exec)
-	if sel.Backend == "direct" {
-		if out, err := exec.Run(ctx, fmt.Sprintf("%s secrets fetch --spec %s", shellQuote(helper), shellQuote(specPath))); err != nil {
-			return fmt.Errorf("secrets: fetch on %s failed: %w\n%s", eff.Target.Host, err, strings.TrimSpace(out))
-		}
+	st := secretsState{root: cfg.Secrets.BlockMetadata}
+	if st.root {
+		err = a.fetchSecretsAsRoot(ctx, cfg, eff, exec, home, &spec, &st)
 	} else {
-		unit := secretsUnitName(cfg.Name)
-		unitDir := home + "/.config/systemd/user"
-		if err := writeUnitFile(ctx, exec, "", unitDir, unit, renderSecretsUnit(cfg.Name, helper, specPath)); err != nil {
-			return fmt.Errorf("secrets: write %s: %w", unit, err)
-		}
-		cmd := fmt.Sprintf("%[1]s daemon-reload && %[1]s enable %[2]s >/dev/null 2>&1 && %[1]s restart %[2]s", a.sctl(), unit)
-		if _, err := exec.Run(ctx, cmd); err != nil {
-			logs, _ := exec.Run(ctx, fmt.Sprintf("journalctl --user -u %s -n 20 --no-pager 2>&1 || true", unit))
-			return fmt.Errorf("secrets: %s failed on %s: %w\n%s", unit, eff.Target.Host, err, strings.TrimSpace(logs))
-		}
-		st.unit = unit
+		err = a.fetchSecretsAsUser(ctx, cfg, eff, exec, home, &spec, &st)
 	}
+	if err != nil {
+		return err
+	}
+	st.dir = spec.Dir
 	out, err := exec.Run(ctx, "cat "+shellQuote(spec.Dir+"/"+secretsRevsFile))
 	if err != nil {
 		return fmt.Errorf("secrets: read revisions: %w", err)
@@ -339,6 +323,212 @@ WantedBy=default.target
 
 func systemdEscapePath(p string) string { return strings.ReplaceAll(p, "%", "%%") }
 
+func (a *App) fetchSecretsAsUser(ctx context.Context, cfg ProjectConfig, eff EffectiveTarget, exec Executor, home string, spec *secretSpec, st *secretsState) error {
+	rtDir, err := exec.Run(ctx, `printf %s "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"`)
+	if err != nil {
+		return fmt.Errorf("secrets: find runtime dir: %w", err)
+	}
+	rtDir = strings.TrimSpace(rtDir)
+	if !strings.HasPrefix(rtDir, "/") {
+		return fmt.Errorf("secrets: runtime dir %q is not absolute", rtDir)
+	}
+	spec.Dir = rtDir + "/qqd/secrets/" + cfg.Name
+
+	helper, err := a.ensureSecretsHelper(ctx, exec, home)
+	if err != nil {
+		return err
+	}
+	specJSON, err := json.MarshalIndent(spec, "", "  ")
+	if err != nil {
+		return err
+	}
+	specPath := secretsSpecPath(home, cfg.Name)
+	write := fmt.Sprintf("mkdir -p %s && chmod 700 %s && umask 077 && cat > %s <<'QD_EOF'\n%s\nQD_EOF",
+		shellQuote(filepath.Dir(specPath)), shellQuote(filepath.Dir(specPath)), shellQuote(specPath), specJSON)
+	if _, err := exec.Run(ctx, write); err != nil {
+		return fmt.Errorf("secrets: write spec: %w", err)
+	}
+
+	if a.lifecycleFor(ctx, eff.Target, exec).Backend == "direct" {
+		if out, err := exec.Run(ctx, fmt.Sprintf("%s secrets fetch --spec %s", shellQuote(helper), shellQuote(specPath))); err != nil {
+			return fmt.Errorf("secrets: fetch on %s failed: %w\n%s", eff.Target.Host, err, strings.TrimSpace(out))
+		}
+		return nil
+	}
+	unit := secretsUnitName(cfg.Name)
+	unitDir := home + "/.config/systemd/user"
+	if err := writeUnitFile(ctx, exec, "", unitDir, unit, renderSecretsUnit(cfg.Name, helper, specPath)); err != nil {
+		return fmt.Errorf("secrets: write %s: %w", unit, err)
+	}
+	cmd := fmt.Sprintf("%[1]s daemon-reload && %[1]s enable %[2]s >/dev/null 2>&1 && %[1]s restart %[2]s", a.sctl(), unit)
+	if _, err := exec.Run(ctx, cmd); err != nil {
+		logs, _ := exec.Run(ctx, fmt.Sprintf("journalctl --user -u %s -n 20 --no-pager 2>&1 || true", unit))
+		return fmt.Errorf("secrets: %s failed on %s: %w\n%s", unit, eff.Target.Host, err, strings.TrimSpace(logs))
+	}
+	st.unit = unit
+	return nil
+}
+
+func rootSecretsUnitName(project string) string { return "qqd-secrets-" + project + ".service" }
+
+func rootSecretsSpecPath(project string) string {
+	return rootSecretsSpecDir + "/" + project + ".json"
+}
+
+// Rootless container traffic leaves the host as the deploy user, so only a
+// root fetcher plus a per-UID metadata block keeps containers off the host identity.
+func (a *App) fetchSecretsAsRoot(ctx context.Context, cfg ProjectConfig, eff EffectiveTarget, exec Executor, home string, spec *secretSpec, st *secretsState) error {
+	if out, err := exec.Run(ctx, "sudo -n true"); err != nil {
+		return fmt.Errorf("secrets: block_metadata needs passwordless sudo on %s: %w %s", eff.Target.Host, err, strings.TrimSpace(out))
+	}
+	gidOut, err := exec.Run(ctx, "id -g")
+	if err != nil {
+		return fmt.Errorf("secrets: id -g: %w", err)
+	}
+	gid, err := strconv.Atoi(strings.TrimSpace(gidOut))
+	if err != nil || gid <= 0 {
+		return fmt.Errorf("secrets: deploy user group %q is not usable", strings.TrimSpace(gidOut))
+	}
+	spec.Dir = rootSecretsDir + "/" + cfg.Name
+	spec.GID = gid
+
+	staged, err := a.ensureSecretsHelper(ctx, exec, home)
+	if err != nil {
+		return err
+	}
+	install := fmt.Sprintf("cmp -s %[1]s %[2]s || sudo -n install -D -o root -g root -m 0755 %[1]s %[2]s", shellQuote(staged), rootSecretsHelper)
+	if out, err := exec.Run(ctx, install); err != nil {
+		return fmt.Errorf("secrets: install helper as root: %w %s", err, strings.TrimSpace(out))
+	}
+	specJSON, err := json.MarshalIndent(spec, "", "  ")
+	if err != nil {
+		return err
+	}
+	specPath := rootSecretsSpecPath(cfg.Name)
+	write := fmt.Sprintf("sudo -n sh -c 'umask 077 && mkdir -p %s && cat > %s' <<'QD_EOF'\n%s\nQD_EOF", rootSecretsSpecDir, specPath, specJSON)
+	if _, err := exec.Run(ctx, write); err != nil {
+		return fmt.Errorf("secrets: write spec: %w", err)
+	}
+	if err := a.installMetadataBlock(ctx, eff, exec); err != nil {
+		return err
+	}
+
+	if a.lifecycleFor(ctx, eff.Target, exec).Backend == "direct" {
+		if out, err := exec.Run(ctx, fmt.Sprintf("sudo -n %s secrets fetch --spec %s", rootSecretsHelper, specPath)); err != nil {
+			return fmt.Errorf("secrets: fetch on %s failed: %w\n%s", eff.Target.Host, err, strings.TrimSpace(out))
+		}
+		return nil
+	}
+	unit := rootSecretsUnitName(cfg.Name)
+	if err := writeUnitFile(ctx, exec, "sudo -n ", "/etc/systemd/system", unit, renderRootSecretsUnit(cfg.Name, specPath)); err != nil {
+		return fmt.Errorf("secrets: write %s: %w", unit, err)
+	}
+	cmd := fmt.Sprintf("sudo -n systemctl daemon-reload && sudo -n systemctl enable %[1]s >/dev/null 2>&1 && sudo -n systemctl restart %[1]s", unit)
+	if _, err := exec.Run(ctx, cmd); err != nil {
+		logs, _ := exec.Run(ctx, fmt.Sprintf("sudo -n journalctl -u %s -n 20 --no-pager 2>&1 || true", unit))
+		return fmt.Errorf("secrets: %s failed on %s: %w\n%s", unit, eff.Target.Host, err, strings.TrimSpace(logs))
+	}
+	wait := secretsUnitName(cfg.Name)
+	if err := writeUnitFile(ctx, exec, "", home+"/.config/systemd/user", wait, renderSecretsWaitUnit(cfg.Name, spec.Dir)); err != nil {
+		return fmt.Errorf("secrets: write %s: %w", wait, err)
+	}
+	cmd = fmt.Sprintf("%[1]s daemon-reload && %[1]s enable %[2]s >/dev/null 2>&1 && %[1]s restart %[2]s", a.sctl(), wait)
+	if _, err := exec.Run(ctx, cmd); err != nil {
+		return fmt.Errorf("secrets: %s failed on %s: %w", wait, eff.Target.Host, err)
+	}
+	st.unit = wait
+	return nil
+}
+
+const metadataBlockRules = `table inet qqd_metadata
+delete table inet qqd_metadata
+table inet qqd_metadata {
+	chain output {
+		type filter hook output priority filter; policy accept;
+		ip daddr 169.254.169.254 meta skuid != 0 reject
+		ip6 daddr fd00:ec2::254 meta skuid != 0 reject
+	}
+}
+`
+
+func renderMetadataBlockUnit(nft string) string {
+	return fmt.Sprintf(`[Unit]
+Description=qqd: only root may reach the cloud metadata service
+DefaultDependencies=no
+After=local-fs.target
+Before=network-pre.target systemd-user-sessions.service
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=%[1]s -f %[2]s
+ExecStop=%[1]s delete table inet qqd_metadata
+
+[Install]
+WantedBy=multi-user.target
+`, nft, metadataBlockFile)
+}
+
+func (a *App) installMetadataBlock(ctx context.Context, eff EffectiveTarget, exec Executor) error {
+	nft, err := exec.Run(ctx, "command -v nft || ls /usr/sbin/nft 2>/dev/null")
+	nft = strings.TrimSpace(nft)
+	if err != nil || !strings.HasPrefix(nft, "/") {
+		return fmt.Errorf("secrets: block_metadata needs nftables (nft) on %s", eff.Target.Host)
+	}
+	if err := writeUnitFile(ctx, exec, "sudo -n ", filepath.Dir(metadataBlockFile), filepath.Base(metadataBlockFile), metadataBlockRules); err != nil {
+		return fmt.Errorf("secrets: write %s: %w", metadataBlockFile, err)
+	}
+	if err := writeUnitFile(ctx, exec, "sudo -n ", "/etc/systemd/system", metadataBlockUnit, renderMetadataBlockUnit(nft)); err != nil {
+		return fmt.Errorf("secrets: write %s: %w", metadataBlockUnit, err)
+	}
+	cmd := fmt.Sprintf("sudo -n systemctl daemon-reload && sudo -n systemctl enable %[1]s >/dev/null 2>&1 && sudo -n systemctl restart %[1]s", metadataBlockUnit)
+	if out, err := exec.Run(ctx, cmd); err != nil {
+		return fmt.Errorf("secrets: %s failed on %s: %w %s", metadataBlockUnit, eff.Target.Host, err, strings.TrimSpace(out))
+	}
+	probe := `if timeout 3 bash -c '</dev/tcp/169.254.169.254/80' 2>/dev/null; then echo reachable; else echo blocked; fi`
+	if out, _ := exec.Run(ctx, probe); strings.TrimSpace(out) != "blocked" {
+		return fmt.Errorf("secrets: the metadata service is still reachable for the deploy user on %s", eff.Target.Host)
+	}
+	fmt.Fprintf(a.Stdout, "  %s metadata service for non-root users on %s\n", green("blocked"), dim(eff.Target.Host))
+	return nil
+}
+
+func renderRootSecretsUnit(project, specPath string) string {
+	return fmt.Sprintf(`# qqd-project: %[1]s
+[Unit]
+Description=qqd secrets for %[1]s
+Wants=network-online.target
+After=network-online.target %[2]s
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=%[3]s secrets fetch --spec %[4]s
+Restart=on-failure
+RestartSec=15s
+
+[Install]
+WantedBy=multi-user.target
+`, project, metadataBlockUnit, rootSecretsHelper, systemdEscapePath(specPath))
+}
+
+// A user unit cannot depend on a system unit, so containers order after this one.
+func renderSecretsWaitUnit(project, dir string) string {
+	return fmt.Sprintf(`# qqd-project: %[1]s
+[Unit]
+Description=qqd secrets for %[1]s (waits for %[2]s)
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'i=0; while [ ! -r %[3]s/%[4]s ]; do i=$$((i+1)); [ $$i -ge 300 ] && exit 1; sleep 1; done'
+
+[Install]
+WantedBy=default.target
+`, project, rootSecretsUnitName(project), systemdEscapePath(dir), secretsRevsFile)
+}
+
 // QQD_SECRETS_REV changes the unit when a secret gets a new version, so the
 // next deploy restarts the service.
 func (a *App) withSecrets(target string, services map[string]ServiceConfig) map[string]ServiceConfig {
@@ -357,7 +547,11 @@ func (a *App) withSecrets(target string, services map[string]ServiceConfig) map[
 				svc.Env[env+"_FILE"] = secretsMountPath + "/" + env
 			}
 			svc.Env[secretsRevEnv] = st.revs[name]
-			svc.Volumes = append(svc.Volumes, st.dir+"/"+name+":"+secretsMountPath+":ro,z")
+			opts := ":ro,z"
+			if st.root {
+				opts = ":ro"
+			}
+			svc.Volumes = append(svc.Volumes, st.dir+"/"+name+":"+secretsMountPath+opts)
 			if st.unit != "" {
 				svc.requiresUnits = append(svc.requiresUnits, st.unit)
 			}

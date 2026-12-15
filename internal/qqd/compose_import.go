@@ -761,6 +761,10 @@ func ensureVolumeFlags(vol string, addU bool) string {
 		// The fetch helper rewrites these files as the host user; :U would
 		// chown them away from it.
 		addU = false
+		if strings.HasPrefix(hostPath, rootSecretsDir+"/") {
+			// Root owns these and labels them; a rootless :z relabel would fail.
+			return vol
+		}
 	}
 	if len(parts) == 3 {
 		// Already has flags. Preserve them and add only the qqd-managed

@@ -746,6 +746,7 @@ with its own identity (EC2 instance role, or the GCE VM's service account) into 
 | gcp.project | string | yes (gcp) | — | Project that holds the secrets |
 | gcp.prefix | string | no | "" | Prepended to every secret name |
 | sources | map string→string | no | {} | Where qqd secrets push reads each value: op://vault/item/field (1Password CLI) or generate:<length> |
+| block_metadata | bool | no | false | Fetch as root and close the cloud metadata service to every non-root user (see below) |
 
 - qqd secrets push -c <config> creates missing secrets from sources through your aws or gcloud login. --update writes new versions. --from-stdin takes one value from stdin. Values go through pipes only.
 - A generated secret used by targets in both stores gets the same value in both.
@@ -753,6 +754,7 @@ with its own identity (EC2 instance role, or the GCE VM's service account) into 
 - The container gets /run/secrets read-only, one file per env name, and <ENV>_FILE=/run/secrets/<ENV>. The app reads the file. The official postgres image already reads POSTGRES_PASSWORD_FILE.
 - QQD_SECRETS_REV changes when a secret gets a new version, so the next deploy restarts the services that use it.
 - qqd secrets status -c <config> compares the store's current version with what the host can read. It never shows a value.
+- block_metadata = true closes the gap a rootless container leaves open: its traffic leaves the host as the deploy user, so by default it can reach the metadata service and take the host's cloud identity. With it, deploy (through passwordless sudo) installs the helper at /usr/local/libexec/qqd/qqd, writes the spec to /etc/qqd/secrets/<project>.json, runs the root unit qqd-secrets-<project>.service into /run/qqd/secrets/<project>/ (the deploy user's group can traverse it, nobody else can), and loads qqd-metadata-block.service. That nftables rule rejects 169.254.169.254 and fd00:ec2::254 for every UID except root. Anything else on the host that needs the instance identity (certbot with a DNS plugin, the aws CLI) must then run as root. The user unit <project>-secrets.service only waits for the files, so containers still start after them at boot.
 - The direct lifecycle fetches on deploy only. After a reboot, deploy again.
 - The host role needs secretsmanager:GetSecretValue on its secrets (plus kms:Decrypt for a customer key). The GCE service account needs roles/secretmanager.secretAccessor on its secrets and the cloud-platform scope.
 - A dev build looks for the Linux helper in ~/.local/share/qqd/bin (make install puts it there) or QQD_HELPER_BINARY. A release build downloads its own release binary and checks it against checksums.txt.

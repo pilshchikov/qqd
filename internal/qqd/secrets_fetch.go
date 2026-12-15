@@ -118,11 +118,25 @@ func getWithRetry(ctx context.Context, get secretGetter, id string) ([]byte, str
 // user. The 0700 parents keep other host users out. Rename keeps a running
 // container from seeing a half-written file.
 func writeFetchedSecrets(spec secretSpec, results []fetchedSecret) error {
+	root := spec.GID > 0 && os.Geteuid() == 0
+	parentMode, projectMode, revsMode := os.FileMode(0o700), os.FileMode(0o700), os.FileMode(0o600)
+	if root {
+		parentMode, projectMode, revsMode = 0o755, 0o710, 0o640
+	}
 	for _, d := range []string{filepath.Dir(filepath.Dir(spec.Dir)), filepath.Dir(spec.Dir), spec.Dir} {
-		if err := os.MkdirAll(d, 0o700); err != nil {
+		mode := parentMode
+		if d == spec.Dir {
+			mode = projectMode
+		}
+		if err := os.MkdirAll(d, mode); err != nil {
 			return err
 		}
-		if err := os.Chmod(d, 0o700); err != nil {
+		if err := os.Chmod(d, mode); err != nil {
+			return err
+		}
+	}
+	if root {
+		if err := os.Chown(spec.Dir, 0, spec.GID); err != nil {
 			return err
 		}
 	}
@@ -139,11 +153,21 @@ func writeFetchedSecrets(spec secretSpec, results []fetchedSecret) error {
 		if err := os.Chmod(svcDir, 0o755); err != nil {
 			return err
 		}
+		if root {
+			if err := setContainerFileLabel(svcDir); err != nil {
+				return err
+			}
+		}
 		keep := map[string]bool{}
 		h := sha256.New()
 		for _, r := range items {
 			if err := writeFileAtomic(filepath.Join(svcDir, r.Env), r.value); err != nil {
 				return err
+			}
+			if root {
+				if err := setContainerFileLabel(filepath.Join(svcDir, r.Env)); err != nil {
+					return err
+				}
 			}
 			keep[r.Env] = true
 			fmt.Fprintf(h, "%s=%s@%s\n", r.Env, r.ID, r.Version)
@@ -172,7 +196,14 @@ func writeFetchedSecrets(spec secretSpec, results []fetchedSecret) error {
 	if err != nil {
 		return err
 	}
-	return writeFileAtomicMode(filepath.Join(spec.Dir, secretsRevsFile), revJSON, 0o600)
+	revsPath := filepath.Join(spec.Dir, secretsRevsFile)
+	if err := writeFileAtomicMode(revsPath, revJSON, revsMode); err != nil {
+		return err
+	}
+	if root {
+		return os.Chown(revsPath, 0, spec.GID)
+	}
+	return nil
 }
 
 func writeFileAtomic(path string, data []byte) error {

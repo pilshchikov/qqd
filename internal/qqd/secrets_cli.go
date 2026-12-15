@@ -449,8 +449,11 @@ func (c *secretsCLI) hostCheck(ctx context.Context, cfg ProjectConfig, t TargetC
 	}
 	defer exec.Close()
 	home := c.app.homeDirFor(ctx, t, exec)
-	helper, spec := home+"/"+secretsHelperRel, secretsSpecPath(home, cfg.Name)
-	out, err := exec.Run(ctx, fmt.Sprintf("test -x %[1]s && test -f %[2]s || exit 3; %[1]s secrets fetch --spec %[2]s --check", shellQuote(helper), shellQuote(spec)))
+	helper, spec, sudo := home+"/"+secretsHelperRel, secretsSpecPath(home, cfg.Name), ""
+	if cfg.Secrets.BlockMetadata {
+		helper, spec, sudo = rootSecretsHelper, rootSecretsSpecPath(cfg.Name), "sudo -n "
+	}
+	out, err := exec.Run(ctx, fmt.Sprintf("%[3]stest -x %[1]s && %[3]stest -f %[2]s || exit 3; %[3]s%[1]s secrets fetch --spec %[2]s --check", shellQuote(helper), shellQuote(spec), sudo))
 	if err != nil {
 		if strings.TrimSpace(out) == "" {
 			return nil, errors.New("no secrets deployed yet")
